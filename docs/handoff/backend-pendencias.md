@@ -7,15 +7,17 @@
 > **Novas funcionalidades (especificadas em [docs/features/](../features/README.md)).** Alguns itens abaixo passam a ser tratados dentro delas. Os itens continuam aqui como estão; a especificação de cada funcionalidade diz o que muda:
 >
 > - [01 — Remover "Configurar IA"](../features/01-remover-configurar-ia.md): resolve o **§2** (chave em texto puro) e o **§9** (banner de demo baseado só na chave do banco), e toca o **§7** (aviso no log quando falta `GEMINI_API_KEY`).
-> - [03 — Conteúdo dentro do plano](../features/03-conteudo-do-plano.md): grava `is_simulated` por conteúdo (**§8**), segue o **§15** (sem emojis) e o **§14** (sem "Dia N") no prompt novo, depende do **§11** (JSON do plano sem validação) e acrescenta 2 rotas POST ao **§12** (CSRF). Equipe de backend lidera.
+> - [03 — Conteúdo dentro do plano](../features/03-conteudo-do-plano.md) (⚠️ as referências de linha do `ai_service.py` nesse doc, como `:100-104` e `:146-166`, estão desatualizadas desde a branch `fix/textos-e-foco-do-chat`; o doc 03 não foi alterado): grava `is_simulated` por conteúdo (**§8**), segue o **§15** (sem emojis) e o **§14** (sem "Dia N") no prompt novo, depende do **§11** (JSON do plano sem validação) e acrescenta 2 rotas POST ao **§12** (CSRF). Equipe de backend lidera.
 > - [02 — Tema claro/escuro/dispositivo](../features/02-tema-claro-escuro-dispositivo.md): não toca o backend. **Possibilidade futura:** salvar a preferência de tema no banco, registrada no **§19**. Na revisão apareceu o **§18** (formato dos percentuais), que já existia antes.
 > - [04 — Landing page](../features/04-landing-page.md): mudança **pequena** na rota `/` (`index`, `app.py:53-57`). Sem sessão, ela passa a renderizar `landing.html` em vez de redirecionar ao login (só a linha `:57` muda) e ganha 2 testes novos; nenhum teste existente acessa a `/`. Precisa do ok da equipe de backend no PR da landing. **Possibilidade futura:** cache longo para `static/vendor/` (caminhos versionados) no lugar do `SEND_FILE_MAX_AGE_DEFAULT = 0` global (`app.py:27`), e compressão gzip no deploy (detalhado no **§21**).
 
-Índice: [1](#1-pergunta-do-chat-duplicada-no-prompt) · [2](#2-chave-do-gemini-gravada-em-texto-puro) · [3](#3-secret_key-com-valor-padrão-no-código) · [4](#4-logout-via-get) · [5](#5-int-sem-tratamento-no-create_plan) · [6](#6-nomes-dos-modelos-gemini-a-confirmar) · [7](#7-fallback-silencioso-só-com-print) · [8](#8-is_simulated-descartado-ou-não-persistido) · [9](#9-banner-de-demo-considera-só-a-chave-do-banco) · [10](#10-upload-acima-de-10-mb-devolve-413-cru) · [11](#11-json-da-ia-sem-validação) · [12](#12-ausência-de-csrf) · [13](#13-dependências-sem-versão-fixada) · [14](#14-dia-n-repetido-no-título-do-dia-do-plano) · [15](#15-emojis-no-conteúdo-gerado) · [16](#16-gemini-citado-como-fonte-mesmo-no-modo-demonstração) · [17](#17-sessão-de-um-usuário-que-não-existe-mais-no-banco-gera-erro-500) · [18](#18-percentuais-sempre-com-uma-casa-decimal-100) · [19](#19-sugestão-futura-preferência-de-tema-salva-no-banco) · [20](#20-sugestão-futura-idempotência-nas-rotas-de-ia) · [21](#21-sem-compressão-gzip-e-sem-cache-para-os-estáticos)
+Índice: [1](#1-pergunta-do-chat-duplicada-no-prompt) · [2](#2-chave-do-gemini-gravada-em-texto-puro) · [3](#3-secret_key-com-valor-padrão-no-código) · [4](#4-logout-via-get) · [5](#5-int-sem-tratamento-no-create_plan) · [6](#6-nomes-dos-modelos-gemini-a-confirmar) · [7](#7-fallback-silencioso-só-com-print) · [8](#8-is_simulated-descartado-ou-não-persistido) · [9](#9-banner-de-demo-considera-só-a-chave-do-banco) · [10](#10-upload-acima-de-10-mb-devolve-413-cru) · [11](#11-json-da-ia-sem-validação) · [12](#12-ausência-de-csrf) · [13](#13-dependências-sem-versão-fixada) · [14](#14-dia-n-repetido-no-título-do-dia-do-plano) · [15](#15-emojis-no-conteúdo-gerado) · [16](#16-gemini-citado-como-fonte-mesmo-no-modo-demonstração) · [17](#17-sessão-de-um-usuário-que-não-existe-mais-no-banco-gera-erro-500) · [18](#18-percentuais-sempre-com-uma-casa-decimal-100) · [19](#19-sugestão-futura-preferência-de-tema-salva-no-banco) · [20](#20-sugestão-futura-idempotência-nas-rotas-de-ia) · [21](#21-sem-compressão-gzip-e-sem-cache-para-os-estáticos) · [22](#22-chat-do-modo-assunto-sem-foco-no-tópico)
 
 ---
 
 ### 1. Pergunta do chat duplicada no prompt
+> ✅ **Resolvido na branch `fix/textos-e-foco-do-chat` (29/11/2026).** A montagem do prompt saiu do `ask_assistant` para `build_chat_prompt` (`ai_service.py:149-166`): se a última mensagem do histórico já é a pergunta atual (o `send_message` grava antes de ler), ela é retirada do histórico e anexada **uma vez** no fim. A rota (`app.py`) não mudou. Como a pergunta atual não ocupa mais uma das 20 posições, o contexto passa a ter até 20 mensagens **anteriores** + a pergunta. Teste: `FocoDoChatTestCase.test_pergunta_atual_aparece_uma_vez_no_prompt`.
+
 - **Onde:** `app.py:434-444` e `ai_service.py:123-126`
 - **O que acontece:** ✅ `send_message` grava a pergunta em `chat_messages` e **depois** lê o histórico completo, que já inclui essa pergunta. Em seguida, `ask_assistant` adiciona `[user]: {user_message}` de novo ao final.
 - **Impacto na tela:** a IA recebe a última pergunta duas vezes. ⚠️ não confirmado se isso altera as respostas, mas consome tokens e pode enviesar o contexto.
@@ -48,7 +50,7 @@
 - **Sugestão (opcional):** validar e voltar com `flash` para o formulário.
 
 ### 6. Nomes dos modelos Gemini a confirmar
-- **Onde:** `ai_service.py:57`, `:131`, `:219`, `:305`, `:402` (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.8-flash`)
+- **Onde:** `ai_service.py:58`, `:184`, `:273`, `:360`, `:457` (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.8-flash`)
 - **O que acontece:** ⚠️ não confirmado se esses nomes existem para a chave usada. Se nenhum existir, as 3 tentativas falham e o app cai no fallback (item 7).
 - **Impacto na tela:** o app rodaria **sempre em modo demo**, mesmo com uma chave válida, sem nenhum aviso.
 - **Sugestão (opcional):** testar com uma chave real e registrar no README quais modelos foram validados.
@@ -56,7 +58,7 @@
 ### 7. Fallback silencioso, só com `print()`
 > 🟡 **Tocado** na [feature 01](../features/01-remover-configurar-ia.md) (branch `feat/remover-configurar-ia`): o servidor registra um `WARNING` no log ao iniciar sem `GEMINI_API_KEY`. Os outros casos (chave inválida, rede, modelo, JSON) continuam só com `print()`.
 
-- **Onde:** `ai_service.py:20`, `:66`, `:140`, `:143`, `:230`, `:316`, `:412`
+- **Onde:** `ai_service.py:20`, `:67`, `:193`, `:196`, `:284`, `:371`, `:467`
 - **O que acontece:** ✅ chave inválida, rede fora, modelo inexistente ou JSON inválido vão parar no console do servidor e o app devolve o conteúdo de demonstração.
 - **Impacto na tela:** o usuário recebe conteúdo genérico apresentado como se fosse da IA (RNF06, transparência).
 - **Sugestão (opcional):** usar `logging` e propagar o motivo para a camada web (ver o item 8).
@@ -92,7 +94,7 @@
 - **Relacionado:** o `.env.example` declara `UPLOAD_FOLDER` e `MAX_CONTENT_LENGTH`, mas o `app.py:23` e o `:26` usam valores fixos e ignoram essas variáveis.
 
 ### 11. JSON da IA sem validação
-- **Onde:** `ai_service.py:226-228` (plano), `:312-314` (seminário), `:409-410` (avaliação); consumidores em `app.py:557`, `:599-601`, `:715`, `:738`
+- **Onde:** `ai_service.py:280-282` (plano), `:367-369` (seminário), `:464-465` (avaliação); consumidores em `app.py:557`, `:599-601`, `:715`, `:738`
 - **O que acontece:** ✅ qualquer JSON sintaticamente válido é aceito. Exemplos: um plano sem `days`, `tasks` como string, uma pergunta sem `id`, `score` não numérico (`float()` em `app.py:738` gera 500), ou a resposta sendo uma lista em vez de um objeto (`.get` em `app.py:600` gera 500).
 - **Impacto na tela:** página de plano vazia ou sem tarefas, questões que não podem ser respondidas, erro 500 ao enviar o seminário.
 - **Sugestão (opcional):** validar o esquema e, se falhar, tentar o próximo modelo ou usar o fallback.
@@ -105,17 +107,19 @@
 
 ### 13. Dependências sem versão fixada
 - **Onde:** `requirements.txt` (todas as linhas com `>=`)
-- **O que acontece:** ✅ cada instalação pode trazer uma versão diferente (o README cita Flask 3.1, mas o arquivo pede `>=3.0.0`). Nada declara que o Python precisa ser ≥ 3.12 (`ai_service.py:51`, `:195`, `:278` não rodam em versões anteriores).
+- **O que acontece:** ✅ cada instalação pode trazer uma versão diferente (o README cita Flask 3.1, mas o arquivo pede `>=3.0.0`). Nada declara que o Python precisa ser ≥ 3.12 (`ai_service.py:52`, `:248`, `:332` não rodam em versões anteriores).
 - **Impacto na tela:** "funciona na minha máquina". Uma atualização do `google-genai` ou do `pypdf` pode quebrar a geração ou o upload perto da apresentação.
 - **Sugestão (opcional):** fixar versões (`==`) e declarar a versão do Python (`.python-version` ou `runtime.txt`, conforme o deploy do `Procfile`).
 
 ### 14. "Dia N:" repetido no título do dia do plano
-- **Onde:** `ai_service.py:249` (fallback do plano: `"topic": f"Dia {i+1}: {stage_title} em {topic_title}"`); o exemplo de JSON do prompt, em `ai_service.py:206` (`"Tema do Dia 1"`), pode induzir o mesmo padrão na IA real
+- **Onde:** `ai_service.py:303` (fallback do plano: `"topic": f"Dia {i+1}: {stage_title} em {topic_title}"`); o exemplo de JSON do prompt, em `ai_service.py:260` (`"Tema do Dia 1"`), pode induzir o mesmo padrão na IA real
 - **O que acontece:** ✅ no fallback, o campo `topic` de cada dia já começa com "Dia N:". ⚠️ não confirmado com uma chave real se o Gemini repete o padrão.
 - **Impacto na tela:** desde a Fase 3 da sprint 01, o `plan_view.html` mostra o número da sessão ("Sessão 1") logo abaixo do título do dia. O resultado fica redundante: "Dia 1: Fundamentos e Introdução em Fotossíntese" / "Sessão 1".
 - **Sugestão (opcional):** gerar o `topic` sem o prefixo (`f"{stage_title} em {topic_title}"`) e, no prompt, pedir só o tema do dia. O número já vem em `day_number`.
 
 ### 15. Emojis no conteúdo gerado
+> ✅ **Resolvido na branch `fix/textos-e-foco-do-chat` (29/11/2026).** Saíram os emojis do modelo de seções do prompt da visão geral e dos textos do fallback demo (visão geral e chat do modo arquivo). Os prompts passaram a pedir "não use emojis": visão geral (`ai_service.py:36`), chat nos dois modos (`:102` arquivo, `:114` assunto), plano (`:250`), geração do seminário (`:334`) e avaliação do seminário (`:434`). Nada mais mudou nos prompts. **Testado com a IA real (29/11/2026)** ✅: visão geral, chat por assunto (pergunta relacionada e distinta), chat por arquivo (pergunta coberta e fora do documento), plano, seminário e avaliação vieram com **zero** emojis, e a visão geral manteve as 5 seções. **Testes:** `SemEmojisTestCase` no `test_app.py` (os fallbacks não têm emojis; os 6 prompts pedem "sem emojis" e não contêm nenhum), com um cliente falso, sem chamar a IA real. **Limite:** é uma instrução ao modelo, não um filtro; uma resposta rara ainda pode trazer um emoji. Mensagens já salvas no banco continuam como estão.
+
 - **Onde:** `ai_service.py:70-84` (visão geral de demonstração: 📚 🎯 🚀 🧭 💬) e `:165` (resposta de demonstração sobre arquivo: 💡); o prompt da visão geral em `ai_service.py:37-51` pede os mesmos emojis nos títulos das seções
 - **O que acontece:** ✅ o texto de demonstração traz emojis nos títulos e nas chamadas. ⚠️ não confirmado com uma chave real, mas, como o prompt pede os emojis, a IA real provavelmente os repete.
 - **Impacto na tela:** a sprint 01 trocou todos os emojis da interface por ícones SVG com `aria-hidden` (achado A6, decisão D11). Os emojis no conteúdo do chat destoam do resto e são lidos em voz alta pelos leitores de tela ("foguete", "bússola").
@@ -171,6 +175,19 @@
   2. **Cache longo só para `static/vendor/`:** os caminhos têm a versão (`static/vendor/gsap/3.15.1/...`), então o arquivo de uma URL nunca muda e pode ter `Cache-Control: public, max-age=31536000, immutable`. O resto dos estáticos já usa `?v=` no template e também poderia ter cache longo; manter o `max-age=0` só no desenvolvimento.
 - **Pesa mais depois da Fase 2 da landing (25/11/2026):** no desktop, a cena 3D baixa mais ≈ 1,08 MB sem compressão, revalidados a cada visita. Medido com `gzip -9`: `three.module.js` 383 → 87 KB, `three.core.js` 412 → 103 KB, `brain-v2.glb` 235 → 145 KB, `landing-scene.js` 51 → 15 KB (≈ 360 KB no total com gzip). Todos em caminhos versionados (`static/vendor/three/0.187.0/`, `static/vendor/models/brain/brain-v2.glb`), então o item 2 da sugestão vale para eles sem risco. No celular a cena não é baixada.
 - Registrado no PR 4 (landing), a pedido do Renzo. Não alterado.
+
+---
+
+### 22. Chat do modo assunto sem foco no tópico
+> ✅ **Resolvido na branch `fix/textos-e-foco-do-chat` (29/11/2026).** ⚠️ **Mudança de backend (prompt da IA): precisa da revisão da equipe no PR.**
+
+- **Onde:** `ai_service.py:89-146` (`build_chat_system_instruction`), usada pelo `ask_assistant`
+- **O que acontecia:** ✅ num tópico de assunto (ex.: "Fotossíntese"), uma pergunta sobre outro tema (ex.: "quem foi Napoleão?") era respondida normalmente, misturando assuntos no mesmo caderno.
+- **O que mudou:** só a instrução de sistema do **modo assunto**. Ela agora traz o título como "ASSUNTO DESTE ESTUDO" e a "REGRA DE FOCO": pergunta relacionada (subtemas, conceitos vizinhos, aplicações, comparações, pré-requisitos, o mesmo conceito em outro contexto) e conversa curta são respondidas normalmente, com tolerância ("na dúvida, responda"); pergunta de assunto **claramente distinto** recebe uma resposta curta que explica a diferença, sugere criar um novo estudo no painel e oferece 2 ou 3 perguntas sobre o tópico. Inclui exemplos (relacionados e distinto) com um assunto fictício ("Revolução Francesa"), sem emojis. Sem chamada extra à IA, sem mudança de rota, banco, formato da resposta (`{reply, is_simulated}`) ou frontend. O **modo arquivo** não mudou.
+- **Testado com a IA real (29/11/2026)** ✅: no tópico "Fotossíntese", "o que é clorofila?" e "qual a relação com a respiração celular?" foram respondidas; "quem foi Napoleão?", "como fazer um bolo?", "como funciona a Segunda Guerra Mundial?" e "o que é a fórmula de Bhaskara?" foram redirecionadas; cumprimento, "obrigado", "explique de forma mais simples" e "painel solar comparado à folha" foram respondidos.
+- **Caso de fronteira conhecido:** "como os pulmões fazem a troca de gases?" foi redirecionada na maioria das tentativas (o modelo trata como fisiologia humana), apesar do reforço de tolerância no prompt. Ajustar mais o prompt tende a afrouxar os casos distintos; fica como limite aceito, a reavaliar com o uso.
+- **Limite do modo demo:** o fallback offline do chat (sem chave ou com falha da IA) não entende o assunto e continua devolvendo o texto fixo para qualquer pergunta. Comportamento mantido de propósito.
+- **Testes:** `FocoDoChatTestCase` no `test_app.py` (a instrução do modo assunto tem o título e a regra de foco; o modo arquivo não ganha a regra; a pergunta atual aparece uma vez no prompt). Sem chamar a IA real.
 
 ---
 
