@@ -356,5 +356,88 @@ class LandingTestCase(unittest.TestCase):
         self.assertTrue(res.headers['Location'].endswith('/dashboard'))
 
 
+class FocoDoChatTestCase(unittest.TestCase):
+    """Foco do chat no assunto do tópico: testa só a montagem do prompt,
+    sem chamar a IA real."""
+
+    def test_instrucao_do_modo_assunto_tem_titulo_e_regra_de_foco(self):
+        import ai_service
+        instrucao = ai_service.build_chat_system_instruction('Fotossíntese', 'subject', None)
+        self.assertIn("ASSUNTO DESTE ESTUDO: 'Fotossíntese'", instrucao)
+        self.assertIn('REGRA DE FOCO NO ASSUNTO DESTE ESTUDO', instrucao)
+        self.assertIn('CLARAMENTE DISTINTO', instrucao)
+        self.assertIn('TOLERANTE', instrucao)
+        self.assertIn('novo estudo', instrucao)
+
+    def test_modo_arquivo_nao_ganha_a_regra_de_foco(self):
+        import ai_service
+        instrucao = ai_service.build_chat_system_instruction('Apostila', 'file', 'texto do arquivo')
+        self.assertIn('ESTUDO EXCLUSIVO DE ARQUIVO', instrucao)
+        self.assertIn('texto do arquivo', instrucao)
+        self.assertNotIn('REGRA DE FOCO', instrucao)
+
+    def test_pergunta_atual_aparece_uma_vez_no_prompt(self):
+        import ai_service
+        pergunta = 'o que é clorofila?'
+        # A rota grava a pergunta antes de ler o histórico: ela já vem no fim dele
+        historico = [
+            {'sender': 'assistant', 'content': 'Visão geral sobre fotossíntese'},
+            {'sender': 'user', 'content': pergunta},
+        ]
+        prompt = ai_service.build_chat_prompt('Fotossíntese', 'subject', None, historico, pergunta)
+        self.assertEqual(prompt.count(pergunta), 1)
+        self.assertTrue(prompt.endswith(f'[user]: {pergunta}'))
+        self.assertIn('[model]: Visão geral sobre fotossíntese', prompt)
+
+
+class SemEmojisTestCase(unittest.TestCase):
+    """Handoff §15: sem emojis nos prompts e nos textos do fallback demo.
+    Usa um cliente falso que só guarda os prompts; não chama a IA real."""
+
+    EMOJI = __import__('re').compile('[\U0001F000-\U0001FFFF☀-➿⬀-⯿️]')
+
+    def _sem_emoji(self, texto):
+        self.assertEqual(self.EMOJI.findall(json.dumps(texto, ensure_ascii=False)), [])
+
+    def test_fallback_demo_sem_emojis(self):
+        import ai_service
+        from unittest import mock
+        # Sem cliente: todas as funções caem no fallback demo
+        with mock.patch.object(ai_service, 'get_gemini_client', return_value=None):
+            self._sem_emoji(ai_service.generate_topic_overview('Fotossíntese', 'Como funciona?')[0])
+            self._sem_emoji(ai_service.ask_assistant('Fotossíntese', 'subject', None, [], 'o que é?')[0])
+            self._sem_emoji(ai_service.ask_assistant('Apostila', 'file', 'texto', [], 'zzzz')[0])
+            self._sem_emoji(ai_service.ask_assistant('Apostila', 'file', 'texto da apostila', [], 'apostila')[0])
+            self._sem_emoji(ai_service.generate_study_plan('Fotossíntese', 'subject', None, '', '', 30, 5, '')[0])
+            seminario = ai_service.generate_mini_seminar('Fotossíntese', 'subject', None)[0]
+            self._sem_emoji(seminario)
+            self._sem_emoji(ai_service.evaluate_mini_seminar(
+                'Fotossíntese', 'subject', None, seminario['questions'], {})[0])
+
+    def test_prompts_pedem_sem_emojis(self):
+        import ai_service
+        from unittest import mock
+        prompts = []
+
+        class ModelosFalsos:
+            def generate_content(self, model, contents):
+                prompts.append(contents)
+                raise RuntimeError('sem IA no teste')
+
+        cliente = mock.Mock(models=ModelosFalsos())
+        with mock.patch.object(ai_service, 'get_gemini_client', return_value=cliente):
+            ai_service.generate_topic_overview('Fotossíntese')
+            ai_service.ask_assistant('Fotossíntese', 'subject', None, [], 'o que é?')
+            ai_service.ask_assistant('Apostila', 'file', 'texto', [], 'o que é?')
+            ai_service.generate_study_plan('Fotossíntese', 'subject', None, '', '', 30, 5, '')
+            ai_service.generate_mini_seminar('Fotossíntese', 'subject', None)
+            ai_service.evaluate_mini_seminar('Fotossíntese', 'subject', None, [], {})
+
+        self.assertEqual(len(prompts), 18)  # 6 chamadas x 3 modelos
+        for prompt in prompts:
+            self.assertRegex(prompt, '(Não use emojis|sem emojis)')
+            self._sem_emoji(prompt)
+
+
 if __name__ == '__main__':
     unittest.main()
