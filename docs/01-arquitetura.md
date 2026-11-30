@@ -56,7 +56,7 @@ sequenceDiagram
 
 Durante o `POST /topic/{id}/plan/create`, o navegador fica "carregando" até a IA responder, **sem nenhum indicador visual** (ver [05-achados-frontend.md](05-achados-frontend.md)).
 
-### Como o prompt do plano é montado (`ai_service.py:184-216`)
+### Como o prompt do plano é montado (`ai_service.py:237-270`)
 
 Uma f-string com: o papel ("planejador pedagógico do StudyIA"); os parâmetros (título, modo, objetivo, nível, minutos/dia, dias/semana, prazo); no modo arquivo, `file_text[:20000]`; um **exemplo do esquema JSON**; e a ordem "Retorne APENAS o JSON puro". A resposta passa por `clean_json_response` (`ai_service.py:5-10`), que remove a cerca ```` ```json ````, e depois por `json.loads`. **Não há validação do esquema.**
 
@@ -76,24 +76,26 @@ Uma f-string com: o papel ("planejador pedagógico do StudyIA"); os parâmetros 
 
 O `plan_view.html` usa `title`, `overview` e `days[].day_number/topic/tasks/estimated_minutes`. Os campos `total_days` e `daily_minutes` do JSON **não são usados**: a tela exibe `plan.daily_minutes` e `plan.days_per_week`, que vêm das colunas do banco.
 
-O **fallback** (`ai_service.py:232-263`) gera de 3 a 7 dias (`days_per_week`, limitado a esse intervalo), com 5 estágios fixos em rodízio e 2 tarefas por dia, já com os minutos no texto (60% e 40%).
+O **fallback** (`ai_service.py:286-317`) gera de 3 a 7 dias (`days_per_week`, limitado a esse intervalo), com 5 estágios fixos em rodízio e 2 tarefas por dia, já com os minutos no texto (60% e 40%).
 
 ## Fluxos resumidos
 
 ### Novo assunto: `POST /topic/new-subject` (`app.py:199-247`)
 1. O form do dashboard envia `title` e `initial_question`.
 2. O app cria `study_topics` (`topic_type='subject'`). Se houver `initial_question`, ela é salva como mensagem `user`.
-3. `generate_topic_overview` (`ai_service.py:23-85`) devolve **Markdown** com seções fixas (definição, pilares, aplicações, trilhas e, se houver, a resposta à dúvida inicial).
+3. `generate_topic_overview` (`ai_service.py:23-86`) devolve **Markdown** com seções fixas (definição, pilares, aplicações, trilhas e, se houver, a resposta à dúvida inicial).
 4. A resposta é salva como mensagem `assistant`, e o app redireciona para `/topic/<id>` com flash.
 
 ### Chat: `POST /topic/<id>/message` via fetch (`app.py:412-474`)
 1. O `app.js` envia `{"message": "..."}` em JSON.
 2. O app salva a pergunta e lê todo o histórico do tópico (`app.py:441-444`).
-3. `ask_assistant` (`ai_service.py:88-174`) monta um **texto único** com a instrução de sistema e as últimas 20 mensagens no formato `[user]: ...` / `[model]: ...`, mais a pergunta. No modo arquivo, a instrução inclui `file_text[:30000]` e a regra "Esta informação não consta no material anexado".
+3. `ask_assistant` (`ai_service.py:169-227`) usa `build_chat_prompt` (`ai_service.py:149-166`) para montar um **texto único** com a instrução de sistema, até 20 mensagens anteriores no formato `[user]: ...` / `[model]: ...` e a pergunta atual, **uma vez só** (se o histórico já termina com ela, ela não é repetida). A instrução vem de `build_chat_system_instruction` (`ai_service.py:89-146`):
+   - **Modo arquivo:** inclui `file_text[:30000]` e a regra "Esta informação não consta no material anexado".
+   - **Modo assunto:** traz o título do tópico como "ASSUNTO DESTE ESTUDO" e a **regra de foco**. Pergunta relacionada (subtemas, conceitos vizinhos, aplicações, comparações, pré-requisitos, o mesmo conceito em outro contexto) e conversa curta são respondidas normalmente, com tolerância (na dúvida, responde). Pergunta sobre um assunto **claramente distinto** recebe uma resposta curta: explica que o tema é outro e que misturar assuntos no mesmo caderno confunde os conceitos, sugere criar um novo estudo no painel e oferece 2 ou 3 perguntas sobre o tópico. Tudo no mesmo prompt, sem chamada extra à IA ([handoff §22](handoff/backend-pendencias.md#22-chat-do-modo-assunto-sem-foco-no-tópico)).
 4. O app salva a resposta, atualiza `study_topics.updated_at` e devolve `{"reply": "...", "is_simulated": bool}`.
 5. O `app.js` desenha a bolha e renderiza o Markdown com `marked`.
 
-Fallback do chat (`ai_service.py:146-174`): no modo arquivo, se nenhuma palavra de 4 letras ou mais da pergunta aparecer no texto do arquivo, ele responde "não consta no material anexado". Senão, devolve um trecho dos primeiros 400 caracteres. No modo assunto, devolve um texto fixo.
+Fallback do chat (`ai_service.py:198-227`): no modo arquivo, se nenhuma palavra de 4 letras ou mais da pergunta aparecer no texto do arquivo, ele responde "não consta no material anexado". Senão, devolve um trecho dos primeiros 400 caracteres. No modo assunto, devolve um texto fixo para qualquer pergunta: a regra de foco **não** vale no fallback (ele não entende o assunto).
 
 ### Upload de arquivo: `POST /topic/upload-file` (`app.py:286-344`)
 1. O form multipart envia `document` e `custom_title`. O limite é 10 MB (`app.py:26`).
@@ -103,9 +105,9 @@ Fallback do chat (`ai_service.py:146-174`): no modo arquivo, se nenhuma palavra 
 5. O app cria `study_topics` (`topic_type='file'`, com `extracted_text`) e uma mensagem de boas-vindas **fixa**, sem chamar a IA, e redireciona para `/topic/<id>`.
 
 ### Mini seminário (`app.py:624-755`)
-1. `POST /topic/<id>/seminar/create` (sem campos) chama `generate_mini_seminar` (`ai_service.py:266-360`). O prompt pede 4 perguntas; o fallback gera 3.
+1. `POST /topic/<id>/seminar/create` (sem campos) chama `generate_mini_seminar` (`ai_service.py:320-415`). O prompt pede 4 perguntas; o fallback gera 3.
 2. O JSON é salvo em `mini_seminars.questions_json`, e o app redireciona para `/seminar/<id>`.
-3. O form envia `q_<id>` para cada questão. `submit_seminar` chama `evaluate_mini_seminar` (`ai_service.py:363-474`) e grava `user_answers_json`, `feedback_json`, `score` e `is_completed=1`.
+3. O form envia `q_<id>` para cada questão. `submit_seminar` chama `evaluate_mini_seminar` (`ai_service.py:418-529`) e grava `user_answers_json`, `feedback_json`, `score` e `is_completed=1`.
 4. Redireciona para `/seminar/<id>`, que agora mostra o resultado.
 
 Formatos:
@@ -125,7 +127,7 @@ Formatos:
   "strengths": ["..."], "topics_to_review": ["..."] }
 ```
 
-A correção no fallback (`ai_service.py:414-474`) compara os **2 primeiros caracteres** da alternativa escolhida com a correta. Nas discursivas, olha só o tamanho: mais de 25 caracteres vale 0,85; mais de 5 vale 0,5.
+A correção no fallback (`ai_service.py:469-529`) compara os **2 primeiros caracteres** da alternativa escolhida com a correta. Nas discursivas, olha só o tamanho: mais de 25 caracteres vale 0,85; mais de 5 vale 0,5.
 
 ## Chave do Gemini: ordem de resolução
 
@@ -144,7 +146,7 @@ Desde a [feature 01](features/01-remover-configurar-ia.md), a chave vem **só** 
 |---|---|---|
 | Nenhuma chave disponível | `ai_service.py:13-15` | banner "Modo demonstração" no dashboard + `WARNING` no log ao iniciar |
 | Erro ao importar `google.genai` ou criar o cliente | `ai_service.py:16-21` | `print` no console |
-| Os 3 modelos (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.8-flash`) lançam exceção | `ai_service.py:57`, `:131`, `:219`, `:305`, `:402` | `print` no console |
+| Os 3 modelos (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.8-flash`) lançam exceção | `ai_service.py:58`, `:184`, `:273`, `:360`, `:457` | `print` no console |
 | A resposta não é JSON válido (plano, seminário, avaliação) | `json.loads` dentro do `try` | `print` no console |
 
 Em todos esses casos a queda é **silenciosa** para o usuário. ⚠️ não confirmado: se os nomes de modelo acima existem para a chave usada. Se não existirem, o app roda sempre em demo.

@@ -130,7 +130,7 @@ O teste faz `assertIn` em textos do HTML ou do flash. **Se o redesign mudar este
 | título do tópico (`"Engenharia de Software e IA"`) | `study_topic.html` (`{{ topic.title }}`) | `test_app.py:41` |
 | `"Caderno de Estudos"` | gerado no `app.py:264` (export), não em template | `test_app.py:69` |
 | `"Apostila BD 2026"` (`custom_title`) | `study_topic.html` (`{{ topic.title }}`) | `test_app.py:83` |
-| `"não consta"` | resposta do fallback (`ai_service.py:155`) | `test_app.py:94` |
+| `"não consta"` | resposta do fallback (`ai_service.py:208`) | `test_app.py:94` |
 | `"Progresso Geral de Execu"` | `plan_view.html:35` ("Progresso Geral de Execução:") | `test_app.py:105` |
 | `"avaliado com sucesso"` | flash do `app.py:754`, renderizado por `base.html` | `test_app.py:133` |
 | `"Transforme qualquer tema em"` + `href="/register"` e `href="/login"` | `landing.html` (`<h1>` e CTAs) | `LandingTestCase` (PR 4) |
