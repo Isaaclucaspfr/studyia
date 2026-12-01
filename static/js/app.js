@@ -6,12 +6,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const chatInput = document.getElementById('chatInput');
     const chatMessages = document.getElementById('chatMessages');
 
-    // Renderização de Markdown com Marked.js para mensagens pré-existentes
+    // Markdown → HTML SANITIZADO (B2). Todo Markdown da página passa por aqui:
+    // o marked converte e o DOMPurify remove script, on*=, javascript: etc.
+    // Sem uma das duas bibliotecas, devolve null e o texto fica escapado como veio.
+    function renderMarkdown(raw) {
+        if (!window.marked || !window.DOMPurify) return null;
+        return DOMPurify.sanitize(marked.parse(raw));
+    }
+
+    // Renderização de Markdown para as mensagens pré-existentes e o conteúdo do plano
     const rawBubbles = document.querySelectorAll('.markdown-content');
     rawBubbles.forEach(b => {
         const raw = b.getAttribute('data-raw');
-        if (raw && window.marked) {
-            b.innerHTML = marked.parse(raw);
+        const html = raw ? renderMarkdown(raw) : null;
+        if (html !== null) {
+            b.innerHTML = html;
         }
     });
 
@@ -122,10 +131,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const bubble = document.createElement('div');
         bubble.className = `chat-bubble ${type}`;
 
-        let formatted = '';
-        if (window.marked && !isTyping) {
-            formatted = marked.parse(content);
-        } else {
+        let formatted = isTyping ? null : renderMarkdown(content);
+        if (formatted === null) {
             formatted = escapeHTML(content).replace(/\n/g, '<br>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
         }
 
@@ -156,42 +163,6 @@ document.addEventListener('DOMContentLoaded', () => {
         );
     }
 
-    // Checklist do Plano de Estudo (F13)
-    const taskCheckboxes = document.querySelectorAll('.plan-task-checkbox');
-    taskCheckboxes.forEach(cb => {
-        cb.addEventListener('change', async (e) => {
-            const taskKey = cb.dataset.taskKey;
-            const planId = cb.dataset.planId;
-            const label = document.getElementById(`label_${taskKey}`);
-
-            try {
-                const response = await fetch(`/plan/${planId}/toggle-task`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ task_key: taskKey })
-                });
-
-                const data = await response.json();
-                if (data.progress_percent !== undefined) {
-                    const progressBar = document.getElementById('planProgressBar');
-                    const progressText = document.getElementById('planProgressText');
-
-                    if (progressBar) progressBar.style.width = `${data.progress_percent}%`;
-                    if (progressText) progressText.textContent = `${data.progress_percent}%`;
-
-                    if (label) {
-                        if (data.status === 'checked') {
-                            label.style.textDecoration = 'line-through';
-                            label.style.color = 'var(--color-text-subtle)';
-                        } else {
-                            label.style.textDecoration = 'none';
-                            label.style.color = 'inherit';
-                        }
-                    }
-                }
-            } catch (err) {
-                console.error("Erro ao atualizar tarefa:", err);
-            }
-        });
-    });
+    // O checklist do plano (fetch #2, toggle-task) saiu com a features/03:
+    // a tarefa só é concluída pelo "Concluí a leitura" da tela de conteúdo.
 });

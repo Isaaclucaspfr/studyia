@@ -13,11 +13,13 @@ Bibliotecas e fontes de terceiros servidas pelo próprio app (sem CDN), para a a
 | `three/0.187.0/LICENSE` | 0.187.0 | `LICENSE` do pacote npm `three@0.187.0`, sem alteração | — | — |
 | `three/0.187.0/addons/math/MeshSurfaceSampler.js` | 0.187.0 | `https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/math/MeshSurfaceSampler.min.js` (minificado pelo jsDelivr a partir do `examples/jsm/math/MeshSurfaceSampler.js` do npm), nome sem `.min` | MIT (`three/0.187.0/LICENSE`) | só a cena da landing (sorteia os nós na superfície do cérebro) |
 | `models/brain/brain-v2.glb` | v2 | modelo "Brain" de farhad.Guli (Sketchfab), otimizado: ver `models/brain/README.md` | **CC BY 4.0** (crédito no rodapé da landing) | só a cena da landing (forma do cérebro) |
+| `marked/18.2.0/marked.umd.js` (+ `.map`) | 18.2.0 (publicada em 09/11/2026) | pacote npm `marked@18.2.0`, `lib/marked.umd.js` e `lib/marked.umd.js.map`, sem alteração (o pacote 18 não traz `.min.js`; o UMD já vem compacto, 51 KB) | MIT (`marked/18.2.0/LICENSE`) | `base.html` (todas as telas): Markdown do chat e do conteúdo do plano |
+| `dompurify/3.4.18/purify.min.js` (+ `.map`) | 3.4.18 (publicada em 14/11/2026) | pacote npm `dompurify@3.4.18`, `dist/purify.min.js` e `dist/purify.min.js.map`, sem alteração | MPL-2.0 OR Apache-2.0 (`dompurify/3.4.18/LICENSE`, `LICENSE-MPL`) | `base.html` (todas as telas): sanitiza o HTML gerado pelo marked (B2) |
 | `fonts/inter-wordmark-600.woff2` | Inter 4 | subconjunto só com os glifos de "StudyIA" (rebrand) | SIL OFL 1.1 (`fonts/Inter-OFL.txt`) | `style.css` (logo, todas as telas) |
 | `fonts/inter-display-latin.woff2` | Inter 4 (via `@fontsource-variable/inter@5.3.0`) | ver "Inter da landing" abaixo | SIL OFL 1.1 (`fonts/Inter-OFL.txt`) | só `landing.css` (títulos) |
 | `fonts/inter-display-latin-italic.woff2` | Inter 4 (via `@fontsource-variable/inter@5.3.0`) | idem, itálico | SIL OFL 1.1 (`fonts/Inter-OFL.txt`) | só `landing.css` (ênfase dos títulos) |
 
-GSAP e Inter copiados em 24/11/2026; Three.js em 25/11/2026. SHA-256 para conferir:
+GSAP e Inter copiados em 24/11/2026; Three.js em 25/11/2026; marked e DOMPurify em 30/11/2026 (integridade SHA-512 dos pacotes conferida com o registro do npm). SHA-256 para conferir:
 
 ```
 49bfc58c4097915b4fcf08ed1ee245c0da687f02d35908f38266dbd3d5324ac2  three/0.187.0/three.module.js
@@ -29,6 +31,13 @@ GSAP e Inter copiados em 24/11/2026; Three.js em 25/11/2026. SHA-256 para confer
 b5bb360661f478f0ff6ffa11500d8ce5e2b6aaf6f7288237cdca3aac9548035a  gsap/3.15.1/ScrollTrigger.min.js
 586e309b59a3fc197fb2fc68fe74a47dab34b085459ea9a0eb7ee1b1c4d444f6  fonts/inter-display-latin.woff2
 492e6a83cd1b062f88a48b0db5f3d3aa7c0559687bc8be7e91a0732023628c62  fonts/inter-display-latin-italic.woff2
+392f4df89533b50f1dadff3f6dc0952350bd39c9f17def50a0374ef47d6147ef  marked/18.2.0/marked.umd.js
+4468313ce859b294acb16e69672c22a18f4776e9fecf06a0cd3a1b1b51ff9542  marked/18.2.0/marked.umd.js.map
+8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c  marked/18.2.0/LICENSE
+8053ee2a6a09f9d50f7fcd6fb7f07072f52c7f3fa9aa12147cab4feaf65ee970  dompurify/3.4.18/purify.min.js
+e565dcc29492aa486364f05fbae2afb797a37918b4a36a079c1e0933499cc92a  dompurify/3.4.18/purify.min.js.map
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  dompurify/3.4.18/LICENSE
+fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85  dompurify/3.4.18/LICENSE-MPL
 ```
 
 ## GSAP: licença
@@ -56,3 +65,10 @@ Ponto de partida: `files/inter-latin-opsz-normal.woff2` e `files/inter-latin-ops
 2. `pyftsubset`: só latim básico, Latin-1 (acentos do português), aspas, travessões, reticências e €; recursos `kern`, `liga`, `calt`, `ccmp`, `locl`, `mark`, `mkmk`, `case`; sem hinting.
 
 Resultado: 23,8 KB (normal) + 25,6 KB (itálico), contra 72,9 KB + 79,7 KB dos originais. Para gerar de novo (outro peso, outro glifo), repetir os 2 passos a partir do mesmo pacote.
+
+## marked e DOMPurify: por que juntos e nesta ordem
+
+- O `marked` converte Markdown em HTML **sem sanitizar**. Todo Markdown da página (chat e conteúdo do plano, `.markdown-content[data-raw]` e a bolha nova do chat) passa por `DOMPurify.sanitize(marked.parse(…))` no `app.js` (B2, features/03 §5.6). Sem uma das duas bibliotecas, o `app.js` não renderiza e o texto fica escapado, como veio do servidor.
+- Ordem no `base.html`: `marked` → `DOMPurify` → `app.js` (contrato `marked` → `app.js` mantido).
+- Substituem a CDN `https://cdn.jsdelivr.net/npm/marked/marked.min.js`, sem versão (B10): o Markdown agora funciona offline.
+

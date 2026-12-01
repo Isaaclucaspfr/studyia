@@ -78,7 +78,7 @@
                         <span class="message-time">{{ msg.created_at[11:16] }}</span>
                     </div>
                     <div class="chat-bubble {{ msg.sender }} markdown-content" data-raw="{{ msg.content | e }}">
-                        {{ msg.content | replace('\n', '<br>') | safe }}
+                        {{ msg.content | replace('\n', '<br>' | safe) }}
                     </div>
                 </div>
             </div>
