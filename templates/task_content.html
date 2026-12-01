@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+
+{#
+  Conteúdo de leitura de uma tarefa do plano (docs/features/03).
+  Fase 1: tela FUNCIONAL. O visual da leitura fica para a Fase 2.
+  Estados: gerando (outra aba está gerando; o servidor manda "Refresh: 3"),
+  falha ('failed'), pronto (com o aviso de demonstração quando is_simulated).
+  O conteúdo vai em .markdown-content[data-raw] e o app.js o renderiza com
+  marked + DOMPurify. Nunca "| safe" no conteúdo bruto.
+#}
+
+{% block title %}{{ task.text }} — StudyIA{% endblock %}
+
+{% block content %}
+{% macro next_task_action(next_task, next_view) -%}
+    {% if next_view.has_content %}
+    <a href="{{ url_for('view_task_content', plan_id=plan.id, task_key=next_task.key) }}" class="btn btn-primary">
+        Próxima tarefa
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
+    </a>
+    {% else %}
+    <form action="{{ url_for('view_task_content', plan_id=plan.id, task_key=next_task.key) }}" method="GET">
+        <button type="submit" class="btn btn-primary" data-loading-text="Gerando conteúdo…">
+            Próxima tarefa
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
+        </button>
+    </form>
+    {% endif %}
+{%- endmacro %}
+
+<a href="{{ url_for('view_plan', plan_id=plan.id) }}" class="back-link">
+    <svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-arrow-left"></use></svg>
+    Voltar ao plano
+</a>
+
+<div class="page-header">
+    <div class="page-heading">
+        <p class="meta-label">Sessão {{ task.day_number }} · Tarefa {{ task.position }} de {{ total_tasks }}</p>
+        <h1 class="page-title">{{ task.text }}</h1>
+        <p class="page-subtitle">{{ task.day_topic }}</p>
+        <div class="meta-line">
+            <span><svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-clock"></use></svg> {{ task_minutes }} min previstos</span>
+            {% if reading_minutes %}<span>Cerca de {{ reading_minutes }} min de leitura</span>{% endif %}
+            <span>{% if state == 'done' %}Leitura concluída{% else %}Leitura não concluída{% endif %}</span>
+        </div>
+    </div>
+</div>
+
+{% if row is none or row.status == 'generating' %}
+<div class="card empty-state" role="status">
+    <p class="empty-state-title">Gerando o conteúdo desta tarefa…</p>
+    <p class="empty-state-text">Isso pode levar alguns segundos. A página se atualiza sozinha quando o conteúdo ficar pronto.</p>
+</div>
+
+{% elif row.status == 'failed' %}
+<div class="alert alert-danger task-alert">
+    <span>Não foi possível gerar o conteúdo desta tarefa.</span>
+</div>
+<form action="{{ url_for('regenerate_task_content', plan_id=plan.id, task_key=task.key) }}" method="POST">
+    <button type="submit" class="btn btn-secondary" data-loading-text="Gerando conteúdo…">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg>
+        Tentar gerar novamente
+    </button>
+</form>
+
+{% else %}
+    {% if row.is_simulated %}
+    <div class="notice task-demo-notice">
+        <p class="notice-text">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-info"></use></svg>
+            Conteúdo de demonstração
+        </p>
+        <p class="notice-desc">A IA não respondeu desta vez, então este é um conteúdo de exemplo. Concluir a leitura conta normalmente.</p>
+        <form action="{{ url_for('regenerate_task_content', plan_id=plan.id, task_key=task.key) }}" method="POST">
+            <button type="submit" class="btn btn-secondary btn-sm" data-loading-text="Gerando conteúdo…">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg>
+                Tentar gerar novamente
+            </button>
+        </form>
+    </div>
+    {% endif %}
+
+    <article class="card task-reading-card">
+        <div class="task-reading markdown-content" data-raw="{{ content }}">{{ content | replace('\n', '<br>' | safe) }}</div>
+    </article>
+
+    <div class="task-finish" id="leitura-concluida">
+        {% if state == 'done' %}
+        <p class="task-done-state">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"></use></svg>
+            Leitura concluída
+        </p>
+        {% else %}
+        <form action="{{ url_for('complete_task_content', plan_id=plan.id, task_key=task.key) }}" method="POST">
+            <button type="submit" class="btn btn-primary" data-loading-text="Salvando…">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"></use></svg>
+                Concluí a leitura
+            </button>
+        </form>
+        {% endif %}
+    </div>
+{% endif %}
+
+<nav class="task-nav" aria-label="Navegação entre as tarefas">
+    <a href="{{ url_for('view_plan', plan_id=plan.id) }}" class="btn btn-secondary">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-left"></use></svg>
+        Voltar ao plano
+    </a>
+    {% if next_task and next_view.state != 'locked' %}
+        {{ next_task_action(next_task, next_view) }}
+    {% elif not next_task and state == 'done' %}
+    <form action="{{ url_for('create_seminar', topic_id=plan.topic_id) }}" method="POST">
+        <button type="submit" class="btn btn-purple" data-loading-text="Gerando seminário…">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-target"></use></svg>
+            Iniciar mini seminário
+        </button>
+    </form>
+    {% endif %}
+</nav>
+{% endblock %}
