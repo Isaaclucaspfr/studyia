@@ -107,13 +107,16 @@ class StudyIATestCase(unittest.TestCase):
         plan = conn.execute("SELECT id FROM study_plans WHERE topic_id = ?", (topic_id,)).fetchone()
         plan_id = plan['id']
 
-        # 8. Marcar Tarefa do Plano e Acompanhar Progresso (F13)
-        res = self.client.post(f'/plan/{plan_id}/toggle-task', json={
-            'task_key': 'd1_t0'
-        })
+        # 8. Concluir a leitura de uma tarefa e acompanhar o progresso (F13).
+        # Antes: POST /plan/<id>/toggle-task marcava a tarefa. Com a features/03 a
+        # rota saiu (a única forma de concluir é ler o conteúdo): abre o conteúdo
+        # da 1ª tarefa (gerado pelo fallback, sem chave) e conclui a leitura.
+        res = self.client.get(f'/plan/{plan_id}/task/d1_t0')
         self.assertEqual(res.status_code, 200)
-        progress_data = res.get_json()
-        self.assertTrue(progress_data['progress_percent'] > 0)
+        res = self.client.post(f'/plan/{plan_id}/task/d1_t0/complete')
+        self.assertEqual(res.status_code, 302)
+        progress = conn.execute("SELECT progress_percent FROM study_plans WHERE id = ?", (plan_id,)).fetchone()[0]
+        self.assertTrue(progress > 0)
 
         # 9. Criar e Submeter Mini Seminário (F10 / F11 / F12)
         res = self.client.post(f'/topic/{topic_id}/seminar/create', follow_redirects=True)
@@ -437,6 +440,345 @@ class SemEmojisTestCase(unittest.TestCase):
         for prompt in prompts:
             self.assertRegex(prompt, '(Não use emojis|sem emojis)')
             self._sem_emoji(prompt)
+
+
+
+class ConteudoDoPlanoTestCase(unittest.TestCase):
+    """Conteúdo de cada tarefa do plano (docs/features/03). Nunca chama a IA real:
+    usa o fallback (sem chave) ou um mock de ai_service.generate_task_content.
+    A pré-geração roda de forma síncrona (start_background trocado por chamada direta)."""
+
+    PLAN = {
+        "title": "Plano de Estudos — Fotossíntese",
+        "overview": "Plano de teste",
+        "total_days": 2,
+        "daily_minutes": 30,
+        "days": [
+            {"day_number": 1, "topic": "Fase clara", "estimated_minutes": 30,
+             "tasks": ["Ler sobre a clorofila (18 min)", "Anotar os termos da fase clara (12 min)"]},
+            {"day_number": 2, "topic": "Ciclo de Calvin", "estimated_minutes": 30,
+             "tasks": ["Estudar o ciclo de Calvin", "Comparar as duas fases"]},
+        ],
+    }
+    IA_OK = ("## Introdução\nTexto.\n\n## Explicação em tópicos\n- a\n\n## Exemplo prático\nEx.\n\n"
+             "## Resumo em pontos\n- ponto-chave da {key}\n\n## Para refletir\n- Por quê?\n\n"
+             "## Para se aprofundar\n**Termos de busca:**\n- termo\n")
+
+    def setUp(self):
+        import os, sys
+        from unittest import mock
+        app.config['TESTING'] = True
+        os.environ['GEMINI_API_KEY'] = ''
+        database.init_db()
+        self.app_module = sys.modules['app']
+        self.ai = sys.modules['ai_service']
+
+        conn = database.get_db_connection()
+        conn.execute("DELETE FROM users WHERE username IN ('conteudo_a', 'conteudo_b')")
+        conn.commit()
+        conn.close()
+
+        self.client = self._register('conteudo_a')
+        self.user_id = self._user_id('conteudo_a')
+        self.topic_id, self.plan_id = self._create_plan(self.user_id)
+
+        # Pré-geração determinística: roda na hora, sem thread
+        patcher = mock.patch.object(self.app_module, 'start_background', side_effect=lambda f, *a: f(*a))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # ---------- helpers ----------
+    def _register(self, username):
+        client = app.test_client()
+        client.post('/register', data={
+            'name': 'Aluno Conteúdo', 'username': username,
+            'email': f'{username}_{time.time_ns()}@teste.com',
+            'password': 'senha123teste', 'confirm_password': 'senha123teste'
+        })
+        return client
+
+    def _user_id(self, username):
+        conn = database.get_db_connection()
+        uid = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()[0]
+        conn.close()
+        return uid
+
+    def _create_plan(self, user_id, topic_type='subject', text=None):
+        conn = database.get_db_connection()
+        cur = conn.execute(
+            "INSERT INTO study_topics (user_id, title, topic_type, extracted_text) VALUES (?, ?, ?, ?)",
+            (user_id, 'Fotossíntese', topic_type, text))
+        topic_id = cur.lastrowid
+        cur = conn.execute(
+            "INSERT INTO study_plans (topic_id, user_id, goal, level, daily_minutes, days_per_week, plan_json) "
+            "VALUES (?, ?, 'Prova', 'Intermediário', 30, 2, ?)",
+            (topic_id, user_id, json.dumps(self.PLAN, ensure_ascii=False)))
+        plan_id = cur.lastrowid
+        conn.commit()
+        conn.close()
+        return topic_id, plan_id
+
+    def _rows(self, plan_id=None):
+        conn = database.get_db_connection()
+        rows = conn.execute("SELECT * FROM plan_task_contents WHERE plan_id = ? ORDER BY id",
+                            (plan_id or self.plan_id,)).fetchall()
+        conn.close()
+        return rows
+
+    def _plan(self):
+        conn = database.get_db_connection()
+        row = conn.execute("SELECT * FROM study_plans WHERE id = ?", (self.plan_id,)).fetchone()
+        conn.close()
+        return row
+
+    def _mock_ia(self, calls):
+        def fake(**kwargs):
+            calls.append(kwargs)
+            key = kwargs['task_text']
+            return self.IA_OK.format(key=key), False
+        from unittest import mock
+        return mock.patch.object(self.ai, 'generate_task_content', side_effect=fake)
+
+    def _url(self, key, action=''):
+        return f'/plan/{self.plan_id}/task/{key}' + (f'/{action}' if action else '')
+
+    # ---------- geração ----------
+    def test_gera_uma_vez_e_salva(self):
+        calls = []
+        with self._mock_ia(calls):
+            res1 = self.client.get(self._url('d1_t0'))
+            res2 = self.client.get(self._url('d1_t0'))
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(len(calls), 1)
+        # A 2ª abertura serve o mesmo conteúdo salvo (o HTML da 1ª traz o flash do cadastro)
+        conteudo = self._rows()[0]['content']
+        self.assertIn('ponto-chave', conteudo)
+        self.assertEqual(res2.status_code, 200)
+        self.assertIn('ponto-chave', res2.get_data(as_text=True))
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['status'], 'ready')
+        self.assertEqual(rows[0]['is_simulated'], 0)
+        self.assertIn('Concluí a leitura', res1.get_data(as_text=True))
+
+    def test_sem_duplicidade_com_duas_requisicoes_ao_mesmo_tempo(self):
+        import threading
+        from unittest import mock
+        calls = []
+
+        def slow(**kwargs):
+            calls.append(kwargs)
+            time.sleep(0.4)
+            return self.IA_OK.format(key='x'), False
+
+        other = app.test_client()
+        with self.client.session_transaction() as s1, other.session_transaction() as s2:
+            s2.update(dict(s1))
+        results = []
+        with mock.patch.object(self.ai, 'generate_task_content', side_effect=slow):
+            threads = [threading.Thread(target=lambda c=c: results.append(c.get(self._url('d1_t0'))))
+                       for c in (self.client, other)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self._rows()), 1)
+        # Uma gerou; a outra viu "em geração" (Refresh) ou o conteúdo pronto
+        self.assertTrue(all(r.status_code == 200 for r in results))
+
+    def test_em_geracao_responde_refresh_e_reserva_velha_e_retomada(self):
+        calls = []
+        conn = database.get_db_connection()
+        conn.execute("INSERT INTO plan_task_contents (plan_id, user_id, task_key, status) VALUES (?, ?, 'd1_t0', 'generating')",
+                     (self.plan_id, self.user_id))
+        conn.commit()
+        with self._mock_ia(calls):
+            res = self.client.get(self._url('d1_t0'))
+        self.assertEqual(res.headers.get('Refresh'), '3')
+        self.assertIn('Gerando o conteúdo', res.get_data(as_text=True))
+        self.assertEqual(len(calls), 0)
+
+        # Reserva velha (worker morreu no meio): a próxima abertura assume e gera
+        conn.execute("UPDATE plan_task_contents SET generation_started_at = datetime('now', '-10 minutes')")
+        conn.commit()
+        conn.close()
+        with self._mock_ia(calls):
+            res = self.client.get(self._url('d1_t0'))
+        self.assertIsNone(res.headers.get('Refresh'))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self._rows()[0]['status'], 'ready')
+
+    # ---------- sequência ----------
+    def test_tarefa_bloqueada_recusada_no_servidor(self):
+        calls = []
+        with self._mock_ia(calls):
+            res = self.client.get(self._url('d1_t1'))
+            self.assertEqual(res.status_code, 302)
+            self.assertTrue(res.headers['Location'].endswith(f'/plan/{self.plan_id}'))
+            res = self.client.post(self._url('d2_t0', 'complete'))
+            self.assertEqual(res.status_code, 302)
+            res = self.client.post(self._url('d2_t0', 'regenerate'))
+            self.assertEqual(res.status_code, 302)
+        self.assertEqual(len(calls), 0)
+        self.assertEqual(len(self._rows()), 0)
+        self.assertEqual(self._plan()['progress_percent'], 0)
+
+    def test_concluir_registra_e_e_idempotente_e_atualiza_progresso(self):
+        with self._mock_ia([]):
+            self.client.get(self._url('d1_t0'))
+            res = self.client.post(self._url('d1_t0', 'complete'))
+        self.assertEqual(res.status_code, 302)
+        first = [r for r in self._rows() if r['task_key'] == 'd1_t0'][0]
+        self.assertIsNotNone(first['read_at'])
+        plan = self._plan()
+        self.assertEqual(plan['progress_percent'], 25.0)
+        self.assertEqual(json.loads(plan['completed_tasks_json']), ['d1_t0'])
+
+        time.sleep(1.1)  # o CURRENT_TIMESTAMP tem resolução de 1 s
+        with self._mock_ia([]):
+            self.client.post(self._url('d1_t0', 'complete'))
+        again = [r for r in self._rows() if r['task_key'] == 'd1_t0'][0]
+        self.assertEqual(again['read_at'], first['read_at'])  # não muda, não desmarca
+        self.assertEqual(self._plan()['progress_percent'], 25.0)
+
+    def test_nao_conclui_sem_conteudo_pronto(self):
+        res = self.client.post(self._url('d1_t0', 'complete'))
+        self.assertEqual(res.status_code, 302)
+        self.assertEqual(len(self._rows()), 0)
+        self.assertEqual(self._plan()['progress_percent'], 0)
+
+    def test_concluir_libera_a_proxima_e_pre_gera(self):
+        calls = []
+        with self._mock_ia(calls):
+            self.client.get(self._url('d1_t0'))
+            self.client.post(self._url('d1_t0', 'complete'))
+            self.assertEqual(len(calls), 2)  # a 1ª tarefa + a pré-geração da 2ª
+            nxt = [r for r in self._rows() if r['task_key'] == 'd1_t1'][0]
+            self.assertEqual(nxt['status'], 'ready')
+            self.assertIsNone(nxt['read_at'])
+            res = self.client.get(self._url('d1_t1'))  # abre na hora, sem gerar de novo
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(calls), 2)
+        page = self.client.get(f'/plan/{self.plan_id}').get_data(as_text=True)
+        self.assertIn('Progresso Geral de Execu', page)
+        self.assertIn('Reler', page)
+        self.assertIn('Conclua a leitura anterior para liberar', page)
+
+    def test_toggle_task_nao_existe_mais(self):
+        res = self.client.post(f'/plan/{self.plan_id}/toggle-task', json={'task_key': 'd1_t0'})
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(self._plan()['progress_percent'], 0)
+
+    # ---------- demonstração ----------
+    def test_fallback_demo_avisa_permite_tentar_de_novo_e_conta_a_leitura(self):
+        res = self.client.get(self._url('d1_t0'))  # sem chave: fallback
+        html = res.get_data(as_text=True)
+        self.assertEqual(self._rows()[0]['is_simulated'], 1)
+        self.assertIn('Conteúdo de demonstração', html)
+        self.assertIn('Tentar gerar novamente', html)
+
+        self.client.post(self._url('d1_t0', 'complete'))
+        self.assertEqual(self._plan()['progress_percent'], 25.0)
+        read_at = self._rows()[0]['read_at']
+        self.assertIsNotNone(read_at)
+
+        # Com a IA funcionando: substitui, zera o is_simulated e mantém o read_at
+        with self._mock_ia([]):
+            self.client.post(self._url('d1_t0', 'regenerate'))
+        row = [r for r in self._rows() if r['task_key'] == 'd1_t0'][0]
+        self.assertEqual(row['is_simulated'], 0)
+        self.assertIn('ponto-chave', row['content'])
+        self.assertEqual(row['read_at'], read_at)
+
+        # Conteúdo da IA não pode ser regerado
+        calls = []
+        with self._mock_ia(calls):
+            self.client.post(self._url('d1_t0', 'regenerate'))
+        self.assertEqual(len(calls), 0)
+
+    # ---------- prompt ----------
+    def test_modo_arquivo_usa_so_o_documento(self):
+        prompt = self.ai.build_task_content_prompt(
+            'Apostila', 'file', 'TEXTO-DO-DOCUMENTO ' * 3, 'Prova', 'Iniciante',
+            'Fase clara', 'Ler o capítulo 1', 15, 30)
+        self.assertIn('TEXTO-DO-DOCUMENTO', prompt)
+        self.assertIn('EXCLUSIVAMENTE', prompt)
+        self.assertIn('O material enviado não aborda este ponto', prompt)
+        self.assertNotIn('MODO ARQUIVO', self.ai.build_task_content_prompt(
+            'Fotossíntese', 'subject', None, 'Prova', 'Iniciante', 'Fase clara', 'Ler', 15, 30))
+
+        # Pela rota: o texto do arquivo chega à geração, e o fallback usa trecho do documento
+        topic_id, plan_id = self._create_plan(self.user_id, 'file', 'A clorofila absorve a luz vermelha e azul. ' * 5)
+        calls = []
+        with self._mock_ia(calls):
+            self.client.get(f'/plan/{plan_id}/task/d1_t0')
+        self.assertEqual(calls[0]['topic_type'], 'file')
+        self.assertIn('clorofila absorve', calls[0]['file_text'])
+        self.client.post(f'/plan/{plan_id}/task/d1_t0/regenerate')  # IA ok: recusado
+        content = self.ai._task_content_fallback('Apostila', 'file', 'A clorofila absorve a luz vermelha.',
+                                                      'Iniciante', 'Fase clara', 'Ler sobre a clorofila')
+        self.assertIn('Trecho do material', content)
+        self.assertIn('clorofila absorve', content)
+
+    def test_continuidade_inclui_os_resumos_das_anteriores(self):
+        calls = []
+        with self._mock_ia(calls):
+            self.client.get(self._url('d1_t0'))
+            self.client.post(self._url('d1_t0', 'complete'))
+        previous = calls[1]['previous']  # pré-geração da d1_t1
+        self.assertEqual(previous[0]['task'], 'Ler sobre a clorofila (18 min)')
+        self.assertIn('ponto-chave da Ler sobre a clorofila', previous[0]['summary'])
+        self.assertEqual(calls[1]['task_minutes'], 12)  # "(12 min)" do texto
+        self.assertEqual(calls[0]['level'], 'Intermediário')
+        prompt = self.ai.build_task_content_prompt(**{k: v for k, v in calls[1].items() if k != 'api_key'})
+        self.assertIn('ponto-chave da Ler sobre a clorofila', prompt)
+        self.assertIn('NÍVEL INTERMEDIÁRIO', prompt)
+
+    def test_estrutura_fixa_sem_links_e_sem_emojis(self):
+        import re
+        emoji = re.compile('[\U0001F000-\U0001FFFF☀-➿⬀-⯿️]')
+        bruto = ("```markdown\n# Título\n## Introdução: o que é\nVeja [este site](https://exemplo.com) e www.x.com 🚀\n"
+                 "## Explicação em tópicos\n" + "palavra " * 300 + "\n## Exemplo prático\nx\n## Resumo em pontos\n- a\n"
+                 "## Para refletir\n- b\n## Para se aprofundar\n- c\n```")
+        limpo = self.ai.clean_task_content(bruto)
+        self.assertTrue(self.ai.validate_task_content(limpo, 450))
+        self.assertNotIn('http', limpo)
+        self.assertNotIn('www', limpo)
+        self.assertEqual(emoji.findall(limpo), [])
+        self.assertIn('## Introdução\n', limpo)
+        self.assertNotIn('# Título', limpo)
+        self.assertFalse(self.ai.validate_task_content('## Introdução\n' + 'a ' * 500, 450))
+
+        for mode, text in (('subject', None), ('file', 'A clorofila absorve a luz. ' * 10)):
+            content = self.ai._task_content_fallback('Fotossíntese', mode, text, 'Iniciante', 'Fase clara', 'Ler')
+            for title in self.ai.TASK_CONTENT_SECTIONS:
+                self.assertIn(f'## {title}\n', content)
+            self.assertNotIn('http', content)
+            self.assertNotIn('www', content)
+            self.assertEqual(emoji.findall(content), [])
+
+    # ---------- isolamento e validação ----------
+    def test_isolamento_outro_usuario_recebe_404(self):
+        with self._mock_ia([]):
+            self.client.get(self._url('d1_t0'))
+        other = self._register('conteudo_b')
+        for method, action in (('get', ''), ('post', 'complete'), ('post', 'regenerate')):
+            res = getattr(other, method)(self._url('d1_t0', action))
+            self.assertEqual(res.status_code, 404)
+        self.assertIsNone(self._rows()[0]['read_at'])
+
+    def test_task_key_invalida_404(self):
+        for key in ('x', 'd99_t0', 'd1_t99'):
+            self.assertEqual(self.client.get(self._url(key)).status_code, 404)
+        self.assertEqual(len(self._rows()), 0)
+
+    def test_excluir_topico_apaga_os_conteudos(self):
+        with self._mock_ia([]):
+            self.client.get(self._url('d1_t0'))
+        self.assertEqual(len(self._rows()), 1)
+        self.client.post(f'/topic/{self.topic_id}/delete')
+        self.assertEqual(len(self._rows()), 0)
 
 
 if __name__ == '__main__':
