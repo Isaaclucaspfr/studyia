@@ -35,7 +35,7 @@
     <link rel="preload" href="{{ url_for('static', filename='vendor/fonts/inter-wordmark-600.woff2') }}" as="font" type="font/woff2" crossorigin>
     <!-- Tokens antes dos componentes -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}?v=landing_v1">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=landing_v1">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=conteudo_v1">
     <!-- CSS, fontes e metadados de uma página só (vazio por padrão). Hoje: só a landing -->
     {% block head_extra %}{% endblock %}
     <!-- Seletor de tema (features/02). Independente do app.js: um não usa nada do outro -->
@@ -176,9 +176,12 @@
         {% block footer_extra %}{% endblock %}
     </footer>
 
-    <!-- Marked.js para renderização de Markdown didático -->
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=robustez_v1"></script>
+    <!-- Markdown (chat e conteúdo do plano): marked converte, DOMPurify sanitiza (B2).
+         Versões fixas, servidas pelo app (static/vendor/, sem CDN: funciona offline, B10).
+         Ordem: marked → DOMPurify → app.js -->
+    <script src="{{ url_for('static', filename='vendor/marked/18.2.0/marked.umd.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/dompurify/3.4.18/purify.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=conteudo_v1"></script>
     <!-- Scripts só de uma página (vazio por padrão). Depois do app.js, para não mexer
          na ordem marked → app.js. Login e cadastro: auth.js (mostrar/ocultar senha)
          e neural-bg.js (fundo de rede animada) -->
