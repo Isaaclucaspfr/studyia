@@ -11,7 +11,7 @@
 > - [02 — Tema claro/escuro/dispositivo](../features/02-tema-claro-escuro-dispositivo.md): não toca o backend. **Possibilidade futura:** salvar a preferência de tema no banco, registrada no **§19**. Na revisão apareceu o **§18** (formato dos percentuais), que já existia antes.
 > - [04 — Landing page](../features/04-landing-page.md): mudança **pequena** na rota `/` (`index`, `app.py:53-57`). Sem sessão, ela passa a renderizar `landing.html` em vez de redirecionar ao login (só a linha `:57` muda) e ganha 2 testes novos; nenhum teste existente acessa a `/`. Precisa do ok da equipe de backend no PR da landing. **Possibilidade futura:** cache longo para `static/vendor/` (caminhos versionados) no lugar do `SEND_FILE_MAX_AGE_DEFAULT = 0` global (`app.py:27`), e compressão gzip no deploy (detalhado no **§21**).
 
-Índice: [1](#1-pergunta-do-chat-duplicada-no-prompt) · [2](#2-chave-do-gemini-gravada-em-texto-puro) · [3](#3-secret_key-com-valor-padrão-no-código) · [4](#4-logout-via-get) · [5](#5-int-sem-tratamento-no-create_plan) · [6](#6-nomes-dos-modelos-gemini-a-confirmar) · [7](#7-fallback-silencioso-só-com-print) · [8](#8-is_simulated-descartado-ou-não-persistido) · [9](#9-banner-de-demo-considera-só-a-chave-do-banco) · [10](#10-upload-acima-de-10-mb-devolve-413-cru) · [11](#11-json-da-ia-sem-validação) · [12](#12-ausência-de-csrf) · [13](#13-dependências-sem-versão-fixada) · [14](#14-dia-n-repetido-no-título-do-dia-do-plano) · [15](#15-emojis-no-conteúdo-gerado) · [16](#16-gemini-citado-como-fonte-mesmo-no-modo-demonstração) · [17](#17-sessão-de-um-usuário-que-não-existe-mais-no-banco-gera-erro-500) · [18](#18-percentuais-sempre-com-uma-casa-decimal-100) · [19](#19-sugestão-futura-preferência-de-tema-salva-no-banco) · [20](#20-sugestão-futura-idempotência-nas-rotas-de-ia) · [21](#21-sem-compressão-gzip-e-sem-cache-para-os-estáticos) · [22](#22-chat-do-modo-assunto-sem-foco-no-tópico)
+Índice: [1](#1-pergunta-do-chat-duplicada-no-prompt) · [2](#2-chave-do-gemini-gravada-em-texto-puro) · [3](#3-secret_key-com-valor-padrão-no-código) · [4](#4-logout-via-get) · [5](#5-int-sem-tratamento-no-create_plan) · [6](#6-nomes-dos-modelos-gemini-a-confirmar) · [7](#7-fallback-silencioso-só-com-print) · [8](#8-is_simulated-descartado-ou-não-persistido) · [9](#9-banner-de-demo-considera-só-a-chave-do-banco) · [10](#10-upload-acima-de-10-mb-devolve-413-cru) · [11](#11-json-da-ia-sem-validação) · [12](#12-ausência-de-csrf) · [13](#13-dependências-sem-versão-fixada) · [14](#14-dia-n-repetido-no-título-do-dia-do-plano) · [15](#15-emojis-no-conteúdo-gerado) · [16](#16-gemini-citado-como-fonte-mesmo-no-modo-demonstração) · [17](#17-sessão-de-um-usuário-que-não-existe-mais-no-banco-gera-erro-500) · [18](#18-percentuais-sempre-com-uma-casa-decimal-100) · [19](#19-sugestão-futura-preferência-de-tema-salva-no-banco) · [20](#20-sugestão-futura-idempotência-nas-rotas-de-ia) · [21](#21-sem-compressão-gzip-e-sem-cache-para-os-estáticos) · [22](#22-chat-do-modo-assunto-sem-foco-no-tópico) · [23](#23-render-start-command-e-disco-persistente)
 
 ---
 
@@ -188,6 +188,22 @@
 - **Caso de fronteira conhecido:** "como os pulmões fazem a troca de gases?" foi redirecionada na maioria das tentativas (o modelo trata como fisiologia humana), apesar do reforço de tolerância no prompt. Ajustar mais o prompt tende a afrouxar os casos distintos; fica como limite aceito, a reavaliar com o uso.
 - **Limite do modo demo:** o fallback offline do chat (sem chave ou com falha da IA) não entende o assunto e continua devolvendo o texto fixo para qualquer pergunta. Comportamento mantido de propósito.
 - **Testes:** `FocoDoChatTestCase` no `test_app.py` (a instrução do modo assunto tem o título e a regra de foco; o modo arquivo não ganha a regra; a pergunta atual aparece uma vez no prompt). Sem chamar a IA real.
+
+---
+
+### 23. Render: Start Command e disco persistente
+> ⚠️ **Ação no painel do Render (a cargo do integrante responsável pelo deploy; o Renzo já pediu a conferência em 01/12/2026).** Entrou com a [features/03](../features/03-conteudo-do-plano.md#12-registro-da-implementação), Fase 1.
+
+- **Start Command:** o `Procfile` passou a ser `web: gunicorn app:app --timeout 120`, mas **o Render ignora o `Procfile`**: vale o comando do painel. Em **Settings → Build & Deploy → Start Command**, usar exatamente:
+
+  ```
+  gunicorn app:app --timeout 120
+  ```
+
+  - **Por quê:** a 1ª tarefa de cada plano é gerada de forma síncrona. Medido ~3,5 s, mas, no pior caso (os 3 modelos falhando um a um), a função espera até ~95 s. Com o padrão do gunicorn (30 s), o worker seria morto no meio, a pessoa veria erro e a reserva ficaria presa por 150 s.
+  - Conferir também, em **Environment**, se existem `WEB_CONCURRENCY` ou `GUNICORN_CMD_ARGS` (mudam o número de workers ou o timeout) e se a `GEMINI_API_KEY` está definida.
+  - Depois do deploy, abrir uma tarefa nova e procurar `WORKER TIMEOUT` em **Logs**.
+- **Disco persistente:** ⚠️ sem um disco persistente montado (Render → **Disks**), o disco do serviço é **efêmero**: cada deploy ou reinício apaga o `studyia.db`, com usuários, tópicos, planos, **conteúdos gerados e leituras concluídas**, além dos arquivos em `uploads/`. Com um disco, o `DATABASE_PATH` precisa apontar para dentro do ponto de montagem (ex.: `/var/data/studyia.db`). Sem disco, a sessão aberta de quem já estava logado cai em "Sua sessão expirou" depois de cada deploy (§17). Na apresentação: fazer o deploy **antes** e criar os dados de demonstração **depois**.
 
 ---
 

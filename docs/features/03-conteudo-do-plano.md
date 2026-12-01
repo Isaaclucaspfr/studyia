@@ -2,6 +2,8 @@
 
 > Índice: [features/README.md](README.md) · Base: commit `69c99ab` · Tamanho: grande (3 PRs, nesta ordem de merge: 4a, 4c, 4b) · Escopos: **C** (banco, rotas, IA) + **B** (template, `app.js`) + **A** (tela nova) · **Liderança: equipe de backend.**
 
+> **Status (01/12/2026): Fase 1 implementada** na branch `feat/conteudo-do-plano` (backend, regras, segurança e tela funcional, num PR só). A **Fase 2** (visual) vem numa branch e num PR novos, depois do merge. Registro e "Contexto para retomar" em [§12](#12-registro-da-implementação). Onde o §12 diverge das seções anteriores (decisões novas 11 a 18 e o tamanho calibrado), vale o §12.
+
 ## 1. Objetivo
 
 Transformar cada tarefa do plano de estudos em algo que a pessoa **estuda dentro do StudyIA**, e não só marca como feito.
@@ -484,3 +486,69 @@ O passo 8 do teste atual (`test_app.py:110-116`, `toggle-task`) é substituído 
 - **Futuro:** "Gerar outra versão" para conteúdo **não** demonstrativo (não decidido; hoje a decisão 10 só prevê o retry para o demo).
 - **Futuro:** escolher o trecho relevante do documento por tarefa, para arquivos acima de 30 mil caracteres.
 - **Futuro:** exportar os conteúdos lidos junto com o caderno (`export_topic`, `app.py:249-284`).
+
+## 12. Registro da implementação
+
+### Fase 1 — backend, regras, segurança e tela funcional (branch `feat/conteudo-do-plano`, 30/11 a 01/12/2026)
+
+> Implementada pelo Renzo, inclusive o backend (autorizado pelo grupo). Os **3 PRs previstos no §10 (4a, 4c e 4b) viraram um só**: a trava da conclusão (4c) e a tela (4b) entram junto com o backend (4a), então nunca existem dois jeitos de marcar uma tarefa (decisão 14 cumprida). Testada pelo Renzo e aprovada em 01/12/2026, no dia da apresentação.
+
+**Decisões novas do grupo (prevalecem sobre §4 e §5):**
+
+| # | Decisão |
+|---|---|
+| 11 | Estrutura fixa do conteúdo, nesta ordem e com estes títulos: **Introdução · Explicação em tópicos · Exemplo prático · Resumo em pontos · Para refletir · Para se aprofundar** (termos de busca e tipos de fonte, sem links, URLs, livros ou autores). Sem emojis. Substitui as 4 seções do §5.5 |
+| 12 | O conteúdo se adapta ao nível do plano (Iniciante / Intermediário / Avançado) |
+| 13 | Liberação em sequência: só a 1ª tarefa não concluída fica liberada; validado no servidor (gerar, abrir, concluir) |
+| 14 | Continuidade: a IA recebe o título e o "Resumo em pontos" das tarefas já concluídas (as 4 mais recentes, 700 caracteres cada) |
+| 15 | Pré-geração: ao concluir a tarefa N, a N+1 é gerada em segundo plano; só a 1ª tarefa do plano espera |
+| 16 | Navegação "← Voltar ao plano" e "Próxima tarefa →" |
+| 17 | Seminário com base no conteúdo lido: futuro (§11) |
+| 18 | Landing: "Plano de estudos com conteúdo" (Fase 2) |
+
+**O que entrou:**
+
+| Camada | O que mudou |
+|---|---|
+| Banco (`database.py`) | tabela `plan_task_contents` (§5.1 + `generation_started_at`), `UNIQUE(plan_id, task_key)`, cascata por plano e usuário. O `init_db()` zera o progresso antigo do checkbox nos planos sem nenhuma leitura (idempotente; decisão 10) |
+| IA (`ai_service.py`) | `generate_task_content` + `build_task_content_prompt` (testável) + limpeza (cerca, `#`, emojis, links, URLs) + validação (6 seções na ordem e ≥ 40% do tamanho alvo; senão, próximo modelo) + fallback no mesmo formato (no modo arquivo, o trecho do documento mais ligado à tarefa). Tempo limite só nesta função: 35 s por tentativa, nenhuma tentativa nova depois de 60 s (pior caso ~95 s) |
+| Rotas (`app.py`) | `GET /plan/<id>/task/<task_key>` (`view_task_content`), `POST …/complete` (`complete_task_content`), `POST …/regenerate` (`regenerate_task_content`); `view_plan` passa `task_view` (estado de cada tarefa). **`toggle_task` removida** (opção A do §5.8) |
+| Segurança | marked 18.2.0 e DOMPurify 3.4.18 em `static/vendor/` (sem CDN; B10 resolvido); todo Markdown passa por `DOMPurify.sanitize(marked.parse(…))` no `app.js` (histórico, bolha nova e conteúdo do plano); saiu o `| safe` do `study_topic.html` (B2 resolvido) |
+| JS (`app.js`) | sanitização + **removido o bloco do checklist** (fetch #2 / `toggle-task`) |
+| Templates | `task_content.html` (novo, todos os estados); `plan_view.html`: indicador no lugar do checkbox, "Ver conteúdo →" / "Reler" / "Conclua a leitura anterior para liberar", texto do card de progresso |
+| CSS | só o mínimo funcional (bloco "Conteúdo do plano — Fase 1" no fim do `style.css`), `?v=conteudo_v1` |
+| Deploy | `Procfile`: `web: gunicorn app:app --timeout 120`. ⚠️ **O Render ignora o `Procfile`**: o Start Command do painel precisa ser trocado ([handoff §23](../handoff/backend-pendencias.md#23-render-start-command-e-disco-persistente)) |
+| Testes | `ConteudoDoPlanoTestCase` (15 testes); o passo 8 do fluxo antigo (`toggle-task`) virou "abrir o conteúdo → concluir → progresso > 0". 33 testes passando |
+
+**Decisões de implementação aprovadas pelo Renzo (01/12/2026):**
+
+1. **Tamanho calibrado:** `palavras = minutos da tarefa × 30`, piso **450**, teto **1500** (o palpite do §5.5, ×100 / 350 / 1800, daria ~13 min de leitura numa tarefa de 30 min; o pedido era 5 a 8). Leitura estimada a 150 palavras/min.
+2. **O prompt** de `build_task_content_prompt` (contexto, nível, tamanho, continuidade, modo arquivo, estrutura fixa, regras).
+3. **`toggle-task` removido** (404); bloco do `app.js` removido.
+4. **"Em geração"** (duas abas): a página responde com o cabeçalho `Refresh: 3`, sem JS. A pré-geração **reserva** a próxima tarefa na própria requisição de conclusão; quem clicar em "Próxima tarefa" antes do fim vê "em geração", sem gerar de novo.
+5. **Reserva velha:** 150 s (acima do `--timeout 120`), pelo `generation_started_at`.
+6. **Desvios do doc:** (a) plano de outro usuário, tarefa inexistente ou `task_key` inválida → **404**; tarefa bloqueada → flash + volta ao plano; (b) "Concluí a leitura" volta para **a mesma tarefa** no estado "Leitura concluída", com "Próxima tarefa →"; (c) "Ver conteúdo" de tarefa ainda sem conteúdo é um form **GET** (usa o carregamento do `forms.js`; a URL termina em `?`); (d) o `init_db()` zera o progresso antigo; (e) texto do arquivo limitado a **20 mil** caracteres (decisão 7: o mesmo do plano); (f) "Tentar gerar novamente" também no estado `failed`.
+
+**Medido com a IA real (30/11/2026, banco descartável):**
+
+| Medição | Resultado |
+|---|---|
+| 1ª geração de um plano (3 planos) | 3,3 / 3,1 / 4,1 s → média **3,5 s** |
+| Próxima tarefa aberta 20 s depois de concluir (pré-gerada) | **0,1 s** |
+| Próxima tarefa clicada no mesmo instante | 3,4 s (passa por "em geração") |
+| Tamanho: 5 / 18 / 30 min | 517 / 536 / 892 palavras → ~3 / ~4 / **~6 min** de leitura |
+| Estrutura, links, emojis (7 conteúdos) | 6 seções na ordem; 0 links; 0 emojis |
+| Plano de arquivo (.txt) | conteúdo só do documento; 1ª fonte "o próprio material enviado" |
+| XSS (`<script>`, `onerror`, `javascript:`, `<iframe>`) no conteúdo, no histórico e na bolha nova do chat | nada executou; tudo removido pelo DOMPurify |
+
+**Confirmado pelo Renzo no teste manual (01/12/2026)** ✅: tarefas bloqueadas, geração com carregamento, as 6 seções, "Concluí a leitura", próxima tarefa abrindo na hora, "Reler", progresso, tarefa bloqueada pela URL, duas abas, plano de `.txt` (só o arquivo), tabela no chat e modo demo (aviso, "Tentar gerar novamente", concluir contando).
+
+**Limites conhecidos:** "ler até o fim" não é verificável no servidor (§5.4); com 1 worker síncrono, a geração da 1ª tarefa (~4 s) segura as outras requisições do worker; as 2 rotas POST novas herdam a falta de CSRF ([handoff §12](../handoff/backend-pendencias.md#12-ausência-de-csrf)); o tempo limite do Gemini existe só na geração do conteúdo; o fallback do plano ainda escreve "Dia N:" no tema do dia, que aparece no conteúdo de demonstração ([handoff §14](../handoff/backend-pendencias.md#14-dia-n-repetido-no-título-do-dia-do-plano)); a IA escolhe o número de dias e tarefas do plano ([handoff §11](../handoff/backend-pendencias.md#11-json-da-ia-sem-validação)).
+
+### Contexto para retomar — Fase 2 (visual e entrega)
+
+- **Branch e PR NOVOS**, criados da `main` **depois do merge** da Fase 1 (ou da `dev`, se existir): sugestão `feat/conteudo-do-plano-visual`. A Fase 1 já está na `main`; a Fase 2 não mexe em regras, rotas nem banco.
+- **Escopo:** visual da tela de leitura (largura de leitura, tipografia, ritmo, tratamento das 6 seções, chips dos termos de busca, barra de progresso de leitura), cabeçalho ("Dia 1 · Tarefa 2 de 6", tempo, status), cards do plano (tarefa atual em destaque), estado "gerando" e "em geração", microinterações com `prefers-reduced-motion`, landing (decisão 18), `?v=`, Lighthouse da tela de leitura, screenshots em `../studyia-screenshots/conteudo-plano/`.
+- **Limpeza:** o CSS do `.plan-task-checkbox` (e os `:has(.plan-task-checkbox…)`) não é mais usado.
+- **Docs que ficaram para a Fase 2:** `docs/02-rotas` (3 rotas novas, `toggle-task` saiu), `docs/04` (histórico de contratos: tela de conteúdo, cards, fim do fetch #2, DOMPurify/marked), `docs/05` (B2, B3 do checklist, B10), `docs/06` (padrão da tela de leitura), `docs/01-arquitetura` (fluxo do conteúdo, sequência, pré-geração), `docs/03-frontend-inventario`.
+- Os títulos das 6 seções são fixos (`TASK_CONTENT_SECTIONS` em `ai_service.py`): a Fase 2 pode estilizá-los pelo texto do `<h2>` gerado pelo marked.
