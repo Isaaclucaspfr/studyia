@@ -1,5 +1,7 @@
 import os
+import re
 import json
+import threading
 from functools import wraps
 from datetime import datetime
 from flask import (
@@ -543,6 +545,203 @@ def create_plan(topic_id):
     conn.close()
     return render_template('plan_create.html', topic=topic)
 
+# ----------------------------------------------------
+# CONTEÚDO DE CADA TAREFA DO PLANO (docs/features/03)
+# ----------------------------------------------------
+# Regras (validadas no servidor):
+# - a tarefa é identificada pela task_key "d{day_number}_t{indice}", a MESMA
+#   fórmula do plan_view.html, e precisa existir no plan_json do plano;
+# - sequência: só a primeira tarefa não concluída fica liberada; as seguintes
+#   ficam bloqueadas (gerar, abrir e concluir recusados);
+# - um conteúdo por tarefa: a reserva é um INSERT OR IGNORE contra o
+#   UNIQUE(plan_id, task_key); reserva "velha" (worker morreu) é retomada;
+# - concluir só com conteúdo pronto; read_at nunca volta a NULL;
+# - o progresso conta as tarefas com read_at e é gravado em
+#   completed_tasks_json + progress_percent (lidos pelas outras telas).
+
+TASK_KEY_RE = re.compile(r'^d\d+_t\d+$')
+STALE_GENERATION_SECONDS = 150  # maior que o --timeout 120 do gunicorn (Procfile)
+
+
+def plan_task_list(plan_data):
+    """Tarefas do plano na ordem do template: dia 1 tarefa 1, dia 1 tarefa 2, dia 2…
+    Chave repetida (dois dias com o mesmo day_number) fica só na 1ª ocorrência."""
+    tasks, seen = [], set()
+    for day in (plan_data or {}).get('days', []) or []:
+        day_tasks = day.get('tasks', []) or []
+        for index, text in enumerate(day_tasks):
+            key = f"d{day.get('day_number')}_t{index}"
+            if key in seen:
+                continue
+            seen.add(key)
+            tasks.append({
+                'key': key,
+                'day_number': day.get('day_number'),
+                'day_topic': day.get('topic', ''),
+                'day_minutes': day.get('estimated_minutes'),
+                'tasks_in_day': len(day_tasks),
+                'index': index,
+                'text': str(text),
+            })
+    for position, task in enumerate(tasks, start=1):
+        task['position'] = position
+    return tasks
+
+
+def load_plan_with_topic(conn, plan_id, user_id):
+    return conn.execute("""
+        SELECT p.*, t.title AS topic_title, t.topic_type, t.extracted_text
+        FROM study_plans p
+        JOIN study_topics t ON t.id = p.topic_id
+        WHERE p.id = ? AND p.user_id = ?
+    """, (plan_id, user_id)).fetchone()
+
+
+def load_task_rows(conn, plan_id, user_id):
+    rows = conn.execute(
+        "SELECT * FROM plan_task_contents WHERE plan_id = ? AND user_id = ?", (plan_id, user_id)
+    ).fetchall()
+    return {r['task_key']: r for r in rows}
+
+
+def task_states(tasks, rows):
+    """'done' (leitura concluída), 'available' (a primeira não concluída) ou 'locked'."""
+    states, found_available = {}, False
+    for task in tasks:
+        row = rows.get(task['key'])
+        if row is not None and row['read_at']:
+            states[task['key']] = 'done'
+        elif not found_available:
+            states[task['key']] = 'available'
+            found_available = True
+        else:
+            states[task['key']] = 'locked'
+    return states
+
+
+def sync_plan_progress(conn, plan_id, tasks, rows):
+    """Mantém completed_tasks_json e progress_percent iguais ao read_at."""
+    done = [t['key'] for t in tasks if rows.get(t['key']) is not None and rows[t['key']]['read_at']]
+    progress = round(len(done) / len(tasks) * 100, 1) if tasks else 0.0
+    conn.execute("""
+        UPDATE study_plans
+        SET completed_tasks_json = ?, progress_percent = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+    """, (json.dumps(done), progress, plan_id))
+    return progress
+
+
+def claim_task_generation(conn, plan_id, user_id, task):
+    """Reserva a geração. True = esta requisição gera; False = outra já reservou.
+    Atômico no SQLite: só um INSERT passa pelo UNIQUE, e só um UPDATE retoma
+    uma reserva velha."""
+    cur = conn.execute("""
+        INSERT OR IGNORE INTO plan_task_contents (plan_id, user_id, task_key, task_text, status)
+        VALUES (?, ?, ?, ?, 'generating')
+    """, (plan_id, user_id, task['key'], task['text']))
+    if cur.rowcount == 1:
+        conn.commit()
+        return True
+    cur = conn.execute(f"""
+        UPDATE plan_task_contents
+        SET generation_started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE plan_id = ? AND user_id = ? AND task_key = ? AND status = 'generating'
+          AND generation_started_at < datetime('now', '-{STALE_GENERATION_SECONDS} seconds')
+    """, (plan_id, user_id, task['key']))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def task_generation_args(plan, task, tasks, rows):
+    """Tudo o que a IA precisa, lido ANTES de fechar a conexão (e antes da thread)."""
+    previous = []
+    for t in tasks:
+        if t['key'] == task['key']:
+            break
+        row = rows.get(t['key'])
+        if row is not None and row['read_at'] and row['status'] == 'ready' and row['content']:
+            previous.append({
+                'task': t['text'],
+                'summary': ai_service.extract_task_section(row['content'], 'Resumo em pontos'),
+            })
+    return {
+        'topic_title': plan['topic_title'],
+        'topic_type': plan['topic_type'],
+        'file_text': plan['extracted_text'],
+        'goal': plan['goal'],
+        'level': plan['level'],
+        'day_topic': task['day_topic'],
+        'task_text': task['text'],
+        'task_minutes': ai_service.estimate_task_minutes(
+            task['text'], task['day_minutes'], plan['daily_minutes'], task['tasks_in_day']
+        ),
+        'daily_minutes': plan['daily_minutes'],
+        'previous': previous,
+        'api_key': get_current_user_api_key(),
+    }
+
+
+def generate_and_store_task_content(plan_id, user_id, task_key, gen_args):
+    """Chama a IA com o banco livre e grava o resultado na reserva.
+    Devolve is_simulated (True/False) ou None em erro inesperado ('failed')."""
+    try:
+        content, is_simulated = ai_service.generate_task_content(**gen_args)
+        conn = database.get_db_connection()
+        conn.execute("""
+            UPDATE plan_task_contents
+            SET content = ?, is_simulated = ?, status = 'ready', updated_at = CURRENT_TIMESTAMP
+            WHERE plan_id = ? AND user_id = ? AND task_key = ? AND status = 'generating'
+        """, (content, 1 if is_simulated else 0, plan_id, user_id, task_key))
+        conn.commit()
+        conn.close()
+        return bool(is_simulated)
+    except Exception:
+        app.logger.exception("Falha ao gerar o conteúdo da tarefa %s do plano %s", task_key, plan_id)
+        try:
+            conn = database.get_db_connection()
+            conn.execute("""
+                UPDATE plan_task_contents
+                SET status = 'failed', updated_at = CURRENT_TIMESTAMP
+                WHERE plan_id = ? AND user_id = ? AND task_key = ? AND status = 'generating'
+            """, (plan_id, user_id, task_key))
+            conn.commit()
+            conn.close()
+        except Exception:
+            app.logger.exception("Falha ao marcar a tarefa %s do plano %s como 'failed'", task_key, plan_id)
+        return None
+
+
+def start_background(target, *args):
+    """Roda target(*args) numa thread em segundo plano (pré-geração, decisão 15).
+    Os testes trocam esta função por uma chamada direta (determinística)."""
+    threading.Thread(target=target, args=args, daemon=True).start()
+
+
+def pregenerate_task_content(plan_id, user_id, task_key, gen_args):
+    """Pré-geração em segundo plano: erros só vão para o log."""
+    try:
+        generate_and_store_task_content(plan_id, user_id, task_key, gen_args)
+    except Exception:
+        app.logger.exception("Falha na pré-geração da tarefa %s do plano %s", task_key, plan_id)
+
+
+def resolve_plan_task(conn, plan_id, task_key, user_id):
+    """Plano do usuário + tarefa válida, ou abort(404) (isolamento por usuário)."""
+    if not TASK_KEY_RE.match(task_key or ''):
+        conn.close()
+        abort(404)
+    plan = load_plan_with_topic(conn, plan_id, user_id)
+    if not plan:
+        conn.close()
+        abort(404)
+    tasks = plan_task_list(json.loads(plan['plan_json']))
+    task = next((t for t in tasks if t['key'] == task_key), None)
+    if not task:
+        conn.close()
+        abort(404)
+    return plan, tasks, task
+
+
 @app.route('/plan/<int:plan_id>')
 @login_required
 def view_plan(plan_id):
@@ -561,67 +760,172 @@ def view_plan(plan_id):
         return redirect(url_for('dashboard'))
 
     plan_data = json.loads(plan['plan_json'])
-    completed_tasks = json.loads(plan['completed_tasks_json'] or '[]')
+    tasks = plan_task_list(plan_data)
+    rows = load_task_rows(conn, plan_id, user_id)
     conn.close()
+
+    states = task_states(tasks, rows)
+    # Estado de cada tarefa para o template: 'done' | 'available' | 'locked' e se
+    # já existe conteúdo (aberto na hora) ou não (o 1º clique gera).
+    task_view = {
+        key: {'state': state, 'has_content': key in rows}
+        for key, state in states.items()
+    }
+    completed_tasks = [key for key, state in states.items() if state == 'done']
 
     return render_template(
         'plan_view.html',
         plan=plan,
         plan_data=plan_data,
-        completed_tasks=completed_tasks
+        completed_tasks=completed_tasks,
+        task_view=task_view
     )
 
-@app.route('/plan/<int:plan_id>/toggle-task', methods=['POST'])
+
+@app.route('/plan/<int:plan_id>/task/<task_key>')
 @login_required
-def toggle_task(plan_id):
+def view_task_content(plan_id, task_key):
     user_id = session['user_id']
-    data = request.get_json() or {}
-    task_key = data.get('task_key')
-
-    if not task_key:
-        return jsonify({"error": "Chave da tarefa não fornecida"}), 400
-
     conn = database.get_db_connection()
-    plan = conn.execute(
-        "SELECT * FROM study_plans WHERE id = ? AND user_id = ?", (plan_id, user_id)
-    ).fetchone()
+    plan, tasks, task = resolve_plan_task(conn, plan_id, task_key, user_id)
+    rows = load_task_rows(conn, plan_id, user_id)
+    states = task_states(tasks, rows)
 
-    if not plan:
+    if states[task_key] == 'locked':
         conn.close()
-        return jsonify({"error": "Plano não encontrado"}), 404
+        flash("Esta tarefa está bloqueada. Conclua a leitura da tarefa anterior para liberar.", "warning")
+        return redirect(url_for('view_plan', plan_id=plan_id))
 
-    plan_data = json.loads(plan['plan_json'])
-    completed = json.loads(plan['completed_tasks_json'] or '[]')
-
-    # Alterna o estado da tarefa
-    if task_key in completed:
-        completed.remove(task_key)
-        status = "unchecked"
-    else:
-        completed.append(task_key)
-        status = "checked"
-
-    # Calcula percentual total de progresso (F13)
-    total_tasks = 0
-    for day in plan_data.get('days', []):
-        total_tasks += len(day.get('tasks', []))
-
-    progress = round((len(completed) / max(1, total_tasks)) * 100, 1) if total_tasks > 0 else 0.0
-
-    conn.execute("""
-        UPDATE study_plans
-        SET completed_tasks_json = ?, progress_percent = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-    """, (json.dumps(completed), progress, plan_id))
-    conn.commit()
+    row = rows.get(task_key)
+    if row is None or row['status'] == 'generating':
+        if claim_task_generation(conn, plan_id, user_id, task):
+            gen_args = task_generation_args(plan, task, tasks, rows)
+            conn.close()
+            generate_and_store_task_content(plan_id, user_id, task_key, gen_args)
+            conn = database.get_db_connection()
+        row = conn.execute(
+            "SELECT * FROM plan_task_contents WHERE plan_id = ? AND user_id = ? AND task_key = ?",
+            (plan_id, user_id, task_key)
+        ).fetchone()
+        rows[task_key] = row
     conn.close()
 
-    return jsonify({
-        "status": status,
-        "progress_percent": progress,
-        "completed_count": len(completed),
-        "total_tasks": total_tasks
-    })
+    states = task_states(tasks, rows)
+    position = task['position']
+    next_task = tasks[position] if position < len(tasks) else None
+    next_view = None
+    if next_task:
+        next_view = {
+            'key': next_task['key'],
+            'state': states[next_task['key']],
+            'has_content': next_task['key'] in rows,
+        }
+
+    content = row['content'] if row is not None and row['status'] == 'ready' else None
+    html = render_template(
+        'task_content.html',
+        plan=plan,
+        task=task,
+        total_tasks=len(tasks),
+        row=row,
+        content=content,
+        state=states[task_key],
+        task_minutes=ai_service.estimate_task_minutes(
+            task['text'], task['day_minutes'], plan['daily_minutes'], task['tasks_in_day']
+        ),
+        reading_minutes=ai_service.reading_minutes(content) if content else None,
+        next_task=next_task,
+        next_view=next_view,
+    )
+    if row is not None and row['status'] == 'generating':
+        # Outra requisição está gerando (duas abas): a página se recarrega sozinha
+        return html, 200, {"Refresh": "3"}
+    return html
+
+
+@app.route('/plan/<int:plan_id>/task/<task_key>/complete', methods=['POST'])
+@login_required
+def complete_task_content(plan_id, task_key):
+    user_id = session['user_id']
+    conn = database.get_db_connection()
+    plan, tasks, task = resolve_plan_task(conn, plan_id, task_key, user_id)
+    rows = load_task_rows(conn, plan_id, user_id)
+    states = task_states(tasks, rows)
+
+    if states[task_key] == 'locked':
+        conn.close()
+        flash("Esta tarefa está bloqueada. Conclua a leitura da tarefa anterior para liberar.", "warning")
+        return redirect(url_for('view_plan', plan_id=plan_id))
+
+    row = rows.get(task_key)
+    if row is None or row['status'] != 'ready':
+        conn.close()
+        flash("O conteúdo desta tarefa ainda não está pronto.", "warning")
+        return redirect(url_for('view_task_content', plan_id=plan_id, task_key=task_key))
+
+    # Idempotente: só grava na 1ª conclusão; nunca volta a NULL
+    conn.execute("""
+        UPDATE plan_task_contents
+        SET read_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE plan_id = ? AND user_id = ? AND task_key = ? AND status = 'ready' AND read_at IS NULL
+    """, (plan_id, user_id, task_key))
+    rows = load_task_rows(conn, plan_id, user_id)
+    sync_plan_progress(conn, plan_id, tasks, rows)
+    conn.commit()
+
+    # Pré-geração da próxima tarefa (decisão 15): reserva AGORA (quem clicar em
+    # "Próxima tarefa" antes do fim vê "em geração", sem gerar de novo) e gera
+    # numa thread, com a própria conexão.
+    position = task['position']
+    next_task = tasks[position] if position < len(tasks) else None
+    if next_task and next_task['key'] not in rows:
+        if claim_task_generation(conn, plan_id, user_id, next_task):
+            gen_args = task_generation_args(plan, next_task, tasks, rows)
+            start_background(pregenerate_task_content, plan_id, user_id, next_task['key'], gen_args)
+    conn.close()
+
+    return redirect(url_for('view_task_content', plan_id=plan_id, task_key=task_key) + '#leitura-concluida')
+
+
+@app.route('/plan/<int:plan_id>/task/<task_key>/regenerate', methods=['POST'])
+@login_required
+def regenerate_task_content(plan_id, task_key):
+    user_id = session['user_id']
+    conn = database.get_db_connection()
+    plan, tasks, task = resolve_plan_task(conn, plan_id, task_key, user_id)
+    rows = load_task_rows(conn, plan_id, user_id)
+    states = task_states(tasks, rows)
+
+    if states[task_key] == 'locked':
+        conn.close()
+        flash("Esta tarefa está bloqueada. Conclua a leitura da tarefa anterior para liberar.", "warning")
+        return redirect(url_for('view_plan', plan_id=plan_id))
+
+    # Só conteúdo de demonstração (ou falha): não gasta cota regerando conteúdo da IA.
+    # O read_at é mantido (a tarefa continua concluída).
+    cur = conn.execute("""
+        UPDATE plan_task_contents
+        SET status = 'generating', generation_started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE plan_id = ? AND user_id = ? AND task_key = ?
+          AND (status = 'failed' OR (status = 'ready' AND is_simulated = 1))
+    """, (plan_id, user_id, task_key))
+    conn.commit()
+    if cur.rowcount != 1:
+        conn.close()
+        flash("Este conteúdo já foi gerado pela IA e não precisa ser gerado de novo.", "info")
+        return redirect(url_for('view_task_content', plan_id=plan_id, task_key=task_key))
+
+    gen_args = task_generation_args(plan, task, tasks, rows)
+    conn.close()
+    is_simulated = generate_and_store_task_content(plan_id, user_id, task_key, gen_args)
+
+    if is_simulated is False:
+        flash("Conteúdo gerado pela IA.", "success")
+    elif is_simulated is True:
+        flash("A IA ainda não respondeu. O conteúdo de demonstração continua disponível.", "warning")
+    else:
+        flash("Não foi possível gerar o conteúdo. Tente novamente em instantes.", "danger")
+    return redirect(url_for('view_task_content', plan_id=plan_id, task_key=task_key))
 
 # ----------------------------------------------------
 # MINI SEMINÁRIOS INTERATIVOS (F10, F11, F12)
