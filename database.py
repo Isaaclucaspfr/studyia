@@ -94,6 +94,46 @@ def init_db():
     );
     """)
 
+    # Conteúdo de leitura de cada tarefa do plano (docs/features/03).
+    # - task_key: a mesma fórmula do plan_view.html ("d{day_number}_t{indice}").
+    # - UNIQUE(plan_id, task_key): no máximo um conteúdo por tarefa, mesmo com
+    #   clique duplo ou duas abas (a reserva é um INSERT OR IGNORE).
+    # - status: 'generating' (reservado, IA em andamento), 'ready' (salvo, da IA
+    #   ou de demonstração; ver is_simulated) ou 'failed' (erro inesperado).
+    # - read_at: NULL = não concluída; preenchido uma vez e nunca volta a NULL.
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS plan_task_contents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        plan_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        task_key TEXT NOT NULL,
+        task_text TEXT,
+        content TEXT,
+        is_simulated INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'generating'
+            CHECK(status IN ('generating', 'ready', 'failed')),
+        generation_started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        read_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(plan_id, task_key),
+        FOREIGN KEY (plan_id) REFERENCES study_plans(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    """)
+
+    # Planos antigos (docs/features/03, decisão 10): o progresso passa a contar só
+    # leituras concluídas. Zera as marcas do checkbox antigo nos planos que ainda
+    # não têm nenhuma leitura. Idempotente: depois da 1ª execução não acha linhas.
+    cursor.execute("""
+        UPDATE study_plans
+        SET completed_tasks_json = '[]', progress_percent = 0.0
+        WHERE (progress_percent != 0 OR completed_tasks_json != '[]')
+          AND id NOT IN (
+              SELECT plan_id FROM plan_task_contents WHERE read_at IS NOT NULL
+          )
+    """)
+
     # Limpeza das chaves do Gemini salvas pela interface antiga (docs/features/01, opção C).
     # A chave agora vem só do .env; a coluna sai num PR futuro de banco.
     # Idempotente: depois da 1ª execução não encontra mais linhas.
