@@ -39,7 +39,7 @@
         <div class="progress-bar-fill" id="planProgressBar" style="width: {{ plan.progress_percent }}%;"></div>
     </div>
     <div class="progress-foot">
-        <span><svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-check"></use></svg> Marque as caixas abaixo conforme for cumprindo suas atividades</span>
+        <span><svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-check"></use></svg> Abra o conteúdo de cada tarefa e conclua a leitura para avançar</span>
         <span>Meta diária: <strong>{{ plan.daily_minutes }} min</strong> • Frequência: <strong>{{ plan.days_per_week }}x na semana</strong></span>
     </div>
 </div>
@@ -63,21 +63,46 @@
             {% set task_key = "d" ~ day.day_number ~ "_t" ~ loop.index0 %}
             {% set is_checked = task_key in completed_tasks %}
 
-            <label class="task-item">
-                <input
-                    type="checkbox"
-                    class="plan-task-checkbox"
-                    data-plan-id="{{ plan.id }}"
-                    data-task-key="{{ task_key }}"
-                    {% if is_checked %}checked{% endif %}
-                >
+            {# Estado vindo do servidor (features/03): 'done' | 'available' | 'locked' #}
+            {% set tv = task_view.get(task_key, {'state': 'locked', 'has_content': False}) %}
+
+            <div class="task-item task-item--{{ tv.state }}">
+                <span class="task-indicator task-indicator--{{ tv.state }}" aria-hidden="true">
+                    {% if tv.state == 'done' %}
+                    <svg class="icon icon-sm" focusable="false"><use href="#i-check"></use></svg>
+                    {% elif tv.state == 'locked' %}
+                    <svg class="icon icon-sm" focusable="false"><use href="#i-lock"></use></svg>
+                    {% endif %}
+                </span>
                 <span
                     id="label_{{ task_key }}"
                     class="task-text{% if is_checked %} is-done{% endif %}"
                 >
-                    {{ task }}
+                    <span class="sr-only">{% if tv.state == 'done' %}Concluída: {% elif tv.state == 'locked' %}Bloqueada: {% else %}Disponível: {% endif %}</span>{{ task }}
                 </span>
-            </label>
+                <div class="task-actions">
+                    {% if tv.state == 'done' %}
+                    <a href="{{ url_for('view_task_content', plan_id=plan.id, task_key=task_key) }}" class="btn btn-ghost btn-sm">
+                        Reler<span class="sr-only">: {{ task }}</span>
+                    </a>
+                    {% elif tv.state == 'available' and tv.has_content %}
+                    <a href="{{ url_for('view_task_content', plan_id=plan.id, task_key=task_key) }}" class="btn btn-primary btn-sm">
+                        Ver conteúdo<span class="sr-only">: {{ task }}</span>
+                        <svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
+                    </a>
+                    {% elif tv.state == 'available' %}
+                    {# 1º clique gera o conteúdo: form GET para o forms.js mostrar o carregamento #}
+                    <form action="{{ url_for('view_task_content', plan_id=plan.id, task_key=task_key) }}" method="GET">
+                        <button type="submit" class="btn btn-primary btn-sm" data-loading-text="Gerando conteúdo…">
+                            Ver conteúdo<span class="sr-only">: {{ task }}</span>
+                            <svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
+                        </button>
+                    </form>
+                    {% else %}
+                    <span class="task-locked-note">Conclua a leitura anterior para liberar</span>
+                    {% endif %}
+                </div>
+            </div>
             {% endfor %}
         </div>
     </div>
