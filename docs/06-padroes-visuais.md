@@ -405,3 +405,16 @@ Entrou no PR 4 (`feat/landing-page`, Fases 1 e 2, 25/11/2026). Decisões e medi�
 | Acessibilidade | o canvas é `aria-hidden`, sem ponteiro nem foco; nenhum conteúdo depende dele |
 | Crédito | no rodapé da landing (`.landing-credit`, `--text-xs`, `--color-text-subtle`, links sublinhados) |
 
+
+## 11. Prévia de link (Open Graph / Twitter Card)
+
+O cartão que LinkedIn, WhatsApp, Discord, Slack etc. mostram ao compartilhar o link (branch `feat/link-preview`, 20/12/2026). Tags no bloco `{% block meta_social %}` do `base.html`; contrato em [04 §7.1](04-contratos-frontend.md#71-herança-jinja-e-estrutura-do-basehtml). Origem e otimização da imagem em `static/img/og/README.md`.
+
+| Item | Padrão |
+|---|---|
+| Imagem | `static/img/og/studyia-og-1200x630.jpg`: **1200×630** (1,91:1), JPEG progressivo, abaixo de ~300 KB (hoje 121 KB). O original fica fora do repositório |
+| Área segura | nada importante a menos de **60 px** das bordas (alguns apps cortam ou arredondam os cantos). Hoje o mais perto é o logo, a ~78 px |
+| Corte quadrado | na miniatura pequena, o WhatsApp corta um **quadrado no centro**: parte do título pode sumir. O cartão grande mostra tudo. Na próxima versão do banner, manter a mensagem principal legível também no quadrado central (630×630) |
+| Trocar a imagem | **sempre com um nome de arquivo novo** (ex.: `studyia-og-1200x630-v2.jpg`) e atualizar o `base.html`: os apps guardam a prévia em cache pelo URL da imagem |
+| Textos | título "StudyIA — Transforme qualquer tema em aprendizagem estruturada"; descrição (≤ 155 caracteres) e `alt` literal do banner, em português. A `<meta name="description">` sai do mesmo bloco (uma só por página) |
+| URLs | absolutas e **https** (`url_for(..., _external=True, _scheme='https')`): no Render o TLS termina no proxy e o Flask enxerga http; com `http://` os apps ignoram a imagem. O domínio vem do `Host` da requisição (nada fixo no código) |
