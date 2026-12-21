@@ -7,8 +7,14 @@
    (que continua valendo no login e no resto do app). #}
 {% block html_attrs %} data-theme="dark" data-theme-lock{% endblock %}
 
+{# Prévia de link: as tags genéricas do base.html (description, Open Graph, Twitter Card)
+   + o canonical, só aqui: a landing é o endereço que se compartilha #}
+{% block meta_social %}
+    {{ super() }}
+    <link rel="canonical" href="{{ url_for('index', _external=True, _scheme='https') }}">
+{% endblock %}
+
 {% block head_extra %}
-    <meta name="description" content="Escolha um tema ou envie seu material. O StudyIA explica com IA, monta um plano de estudos com tarefas e testa o que você aprendeu num mini seminário.">
     <!-- Inter dos títulos (só a landing): 400–600 variável, corte Display, subconjunto latino, local -->
     <link rel="preload" href="{{ url_for('static', filename='vendor/fonts/inter-display-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="{{ url_for('static', filename='vendor/fonts/inter-display-latin-italic.woff2') }}" as="font" type="font/woff2" crossorigin>
