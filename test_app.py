@@ -346,6 +346,27 @@ class LandingTestCase(unittest.TestCase):
         self.assertIn(b'href="/register"', res.data)
         self.assertIn(b'href="/login"', res.data)
 
+    def test_landing_tem_previa_de_link(self):
+        # Prévia de link (Open Graph + Twitter Card): os apps só usam URL absoluta https.
+        # Simula o proxy do Render (TLS termina antes do app, que recebe http).
+        res = self.client.get('/', base_url='http://studyia.example/',
+                              headers={'X-Forwarded-Proto': 'https'})
+        html = res.get_data(as_text=True)
+        self.assertIn('<meta property="og:title" content="StudyIA — Transforme qualquer tema em aprendizagem estruturada">', html)
+        self.assertIn('<meta property="og:description" content="', html)
+        self.assertIn('<meta name="twitter:card" content="summary_large_image">', html)
+        imagem = 'https://studyia.example/static/img/og/studyia-og-1200x630.jpg'
+        self.assertIn(f'<meta property="og:image" content="{imagem}">', html)
+        self.assertIn(f'<meta name="twitter:image" content="{imagem}">', html)
+        self.assertIn('<link rel="canonical" href="https://studyia.example/">', html)
+        # Sem duplicar a descrição
+        self.assertEqual(html.count('<meta name="description"'), 1)
+        # A imagem existe e é servida como JPEG
+        img = self.client.get('/static/img/og/studyia-og-1200x630.jpg')
+        self.assertEqual(img.status_code, 200)
+        self.assertEqual(img.mimetype, 'image/jpeg')
+        img.close()
+
     def test_logado_vai_para_o_dashboard(self):
         self.client.post('/register', data={
             'name': 'Aluno Landing',
