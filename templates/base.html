@@ -6,6 +6,37 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}StudyIA — Assistente Inteligente de Estudos{% endblock %}</title>
+    <!-- Prévia de link (Open Graph + Twitter Card): o cartão que LinkedIn, WhatsApp, Discord,
+         Slack etc. montam ao compartilhar o link. Genérico em todas as telas; uma tela pode
+         sobrescrever o bloco (a landing soma o canonical com super()).
+         URLs absolutas e SEMPRE https (_scheme='https'): no Render o TLS termina no proxy e o
+         Flask enxerga http; com http:// os apps ignoram a imagem. Imagem: 1200×630, área
+         segura de 60 px nas bordas (docs/06, "Prévia de link"). Trocar a imagem = nome novo
+         do arquivo (os apps guardam a antiga em cache pelo URL). -->
+    {% block meta_social %}
+    {% set social_title = "StudyIA — Transforme qualquer tema em aprendizagem estruturada" %}
+    {% set social_description = "Assistente de estudos com IA: explica qualquer tema, monta planos de estudo com conteúdo para ler e testa o que você aprendeu em mini seminários." %}
+    {% set social_image = url_for('static', filename='img/og/studyia-og-1200x630.jpg', _external=True, _scheme='https') %}
+    {% set social_image_alt = "Banner do StudyIA com o título “Transforme qualquer tema em aprendizagem estruturada” ao lado de um cérebro em rede neural azul sobre fundo escuro." %}
+    <meta name="description" content="{{ social_description }}">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="StudyIA">
+    <meta property="og:locale" content="pt_BR">
+    <meta property="og:title" content="{{ social_title }}">
+    <meta property="og:description" content="{{ social_description }}">
+    <meta property="og:url" content="{{ url_for('index', _external=True, _scheme='https') }}">
+    <meta property="og:image" content="{{ social_image }}">
+    <meta property="og:image:secure_url" content="{{ social_image }}">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="{{ social_image_alt }}">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="{{ social_title }}">
+    <meta name="twitter:description" content="{{ social_description }}">
+    <meta name="twitter:image" content="{{ social_image }}">
+    <meta name="twitter:image:alt" content="{{ social_image_alt }}">
+    {% endblock %}
     <!-- Tema (features/02), anti-flash. TEM que ficar aqui: inline, no <head> e ANTES
          de qualquer <link> de CSS, para o atributo estar no <html> antes da primeira
          pintura. Fora daqui (ou num arquivo com defer), o tema errado pisca ao carregar.
